@@ -60,7 +60,8 @@ class AiSourceReferenceList extends StatelessWidget {
                   final canOpenReference = (reference.type == 'chapter' ||
                           reference.type == 'note') &&
                       (reference.chapterId != null ||
-                          reference.locator?.pageNumber != null) &&
+                          reference.locator?.pageNumber != null ||
+                          (reference.type == 'note' && reference.noteId != null)) &&
                       onOpen != null;
                   return Semantics(
                     button: canOpenReference,

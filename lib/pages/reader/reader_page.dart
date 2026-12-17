@@ -1441,6 +1441,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           if (contents[chapter.id] case final String text)
             (id: chapter.id, title: chapter.title, text: text),
       ];
+      if (rows.length != batch.length) {
+        throw StateError('Reader text missing for one or more chapters');
+      }
       final texts = isEpub
           ? await EpubParser.stripHtmlBatch(rows.map((row) => row.text))
           : rows.map((row) => row.text).toList(growable: false);
@@ -1574,9 +1577,41 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     if (locator.bookId != widget.bookId) return;
     if (_chapters.any((chapter) => chapter.id == locator.chapterId) ||
         (_book?.format == 'pdf' && locator.pageNumber != null &&
+          locator.pageNumber! >= 0 &&
           locator.pageNumber! < _chapters.length)) {
       await _applyLocator(locator, recordHistory: true);
       return;
+    }
+
+    final noteId = reference.noteId;
+    if (reference.type == 'note' && noteId != null) {
+      try {
+        final note = await ref.read(noteDaoProvider).getNoteById(noteId);
+        if (!mounted) return;
+        if (note != null && note.bookId == widget.bookId &&
+            _chapters.any((chapter) => chapter.id == note.chapterId)) {
+          final bookmark = note.type == 'bookmark';
+          final position = note.positionStart;
+          await _applyLocator(
+            ReaderLocator(
+              bookId: widget.bookId,
+              chapterId: note.chapterId,
+              pageNumber: note.pageNumber,
+              textOffsetStart: bookmark ? null : position,
+              textOffsetEnd: bookmark ? null : note.positionEnd,
+              selectedText: bookmark ? null : note.selectedText,
+              chapterPosition: bookmark && position != null
+                  ? (position / 10000).clamp(0.0, 1.0)
+                  : null,
+            ),
+            recordHistory: true,
+          );
+          return;
+        }
+      } catch (error, stackTrace) {
+        developer.log('Unable to recover a previous note source',
+          error: error, stackTrace: stackTrace);
+      }
     }
 
     final anchor = locator.selectedText?.trim();
