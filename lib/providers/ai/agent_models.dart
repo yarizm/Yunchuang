@@ -8,6 +8,7 @@ const _gzipBase64Encoding = 'gzip+base64';
 
 String _encodePersistedAttachmentMetadata(
   List<Map<String, dynamic>> attachments,
+  AiHistoryScope? historyScope,
 ) {
   final storedAttachments = attachments.map((attachment) {
     final content = attachment['content'] as String? ?? '';
@@ -31,10 +32,16 @@ String _encodePersistedAttachmentMetadata(
       return attachment;
     }
   }).toList(growable: false);
-  return jsonEncode({'attachments': storedAttachments});
+  return jsonEncode({
+    'attachments': storedAttachments,
+    if (historyScope != null) AiHistoryScope.metadataKey: historyScope.toJson(),
+  });
 }
 
 class AiAttachment {
+  static const chapterKind = 'currentChapter';
+  static const selectionKind = 'explicitSelection';
+
   final String id;
   final String title;
   final String kind;
@@ -186,7 +193,37 @@ class AiPromptDraft {
         'attachments': attachments.map((item) => item.toJson()).toList(),
       };
 
-  Future<String> toPersistedMetadataJson() {
+  /// Restrict programmatically attached book text before UI storage and requests.
+  /// Selecting text is an explicit action, not permission for nearby unread text.
+  AiPromptDraft forContext(AgentContext context) {
+    if (attachments.isEmpty || context.bookId == null) return this;
+
+    final scopedAttachments = <AiAttachment>[];
+    for (final attachment in attachments) {
+      if (attachment.kind == AiAttachment.chapterKind) {
+        final chapter = context.allowedChapterContent;
+        if (chapter.trim().isNotEmpty) {
+          scopedAttachments.add(AiAttachment(
+            id: attachment.id,
+            title: context.includesWholeCurrentChapter ? '本章内容' : '本章已读内容',
+            content: chapter,
+            kind: attachment.kind,
+          ));
+        }
+      } else if (context.allowsUnreadContent ||
+          attachment.kind == AiAttachment.selectionKind &&
+              attachment.content.trim() == context.selectedText?.trim()) {
+        scopedAttachments.add(attachment);
+      }
+    }
+
+    return AiPromptDraft(
+      instruction: instruction,
+      attachments: scopedAttachments,
+    );
+  }
+
+  Future<String> toPersistedMetadataJson({AiHistoryScope? historyScope}) {
     final serialized = attachments.map((item) => item.toJson()).toList();
     final totalChars = attachments.fold<int>(
       0,
@@ -194,10 +231,11 @@ class AiPromptDraft {
     );
     if (totalChars >= backgroundMetadataEncodingThresholdChars) {
       return Isolate.run(
-        () => _encodePersistedAttachmentMetadata(serialized),
+        () => _encodePersistedAttachmentMetadata(serialized, historyScope),
       );
     }
-    return Future.value(_encodePersistedAttachmentMetadata(serialized));
+    return Future.value(
+        _encodePersistedAttachmentMetadata(serialized, historyScope));
   }
 
   static List<AiAttachment> attachmentsFromMetadata(String? metadataJson) {
@@ -317,6 +355,61 @@ enum SpoilerProtectionLevel {
   }
 }
 
+/// Only a verifiably earlier request may feed a protected conversation.
+class AiHistoryScope {
+  static const metadataKey = 'aiReadingScopeV1';
+
+  final int bookId;
+  final int chapterId;
+  final double position;
+  final bool includesUnboundedText;
+
+  const AiHistoryScope({
+    required this.bookId,
+    required this.chapterId,
+    required this.position,
+    required this.includesUnboundedText,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'bookId': bookId,
+        'chapterId': chapterId,
+        'position': position,
+        'includesUnboundedText': includesUnboundedText,
+      };
+
+  static AiHistoryScope? fromMetadata(String? metadataJson) {
+    if (metadataJson == null) return null;
+    try {
+      final metadata = jsonDecode(metadataJson);
+      if (metadata is! Map) return null;
+      final scope = metadata[metadataKey];
+      if (scope is! Map) return null;
+      final bookId = scope['bookId'];
+      final chapterId = scope['chapterId'];
+      final position = scope['position'];
+      final includesUnboundedText = scope['includesUnboundedText'];
+      if (bookId is! int ||
+          chapterId is! int ||
+          position is! num ||
+          !position.isFinite ||
+          position < 0 ||
+          position > 1 ||
+          includesUnboundedText is! bool) {
+        return null;
+      }
+      return AiHistoryScope(
+        bookId: bookId,
+        chapterId: chapterId,
+        position: position.toDouble(),
+        includesUnboundedText: includesUnboundedText,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+}
+
 class AgentContext {
   final int? bookId;
   final String? bookTitle;
@@ -325,9 +418,13 @@ class AgentContext {
   final int? currentChapterOrder;
   final double? currentPosition;
   final String? selectedText;
-  final String? surroundingText;
+  final String? _providedSurroundingText;
+
+  /// Readable text, never serialized directly into the provider prompt.
+  final String? currentChapterContent;
   final SpoilerProtectionLevel spoilerProtectionLevel;
   final bool unreadContentAuthorized;
+  final bool chapterUnreadContentAuthorized;
 
   const AgentContext({
     this.bookId,
@@ -337,10 +434,104 @@ class AgentContext {
     this.currentChapterOrder,
     this.currentPosition,
     this.selectedText,
-    this.surroundingText,
+    String? surroundingText,
+    this.currentChapterContent,
     this.spoilerProtectionLevel = SpoilerProtectionLevel.strict,
     this.unreadContentAuthorized = false,
-  });
+    this.chapterUnreadContentAuthorized = false,
+  }) : _providedSurroundingText = surroundingText;
+
+  bool get allowsUnreadContent =>
+      spoilerProtectionLevel == SpoilerProtectionLevel.fullBook ||
+      spoilerProtectionLevel == SpoilerProtectionLevel.ask &&
+          unreadContentAuthorized;
+
+  bool get allowsUnreadInCurrentChapter =>
+      allowsUnreadContent ||
+      spoilerProtectionLevel == SpoilerProtectionLevel.ask &&
+          chapterUnreadContentAuthorized;
+
+  bool get includesWholeCurrentChapter =>
+      allowsUnreadInCurrentChapter ||
+      currentChapterId != null && normalizedPosition == 1.0;
+
+  double get normalizedPosition => normalizeReadingPosition(currentPosition);
+
+  static double normalizeReadingPosition(double? position) =>
+      position == null || !position.isFinite
+          ? 0
+          : position.clamp(0.0, 1.0).toDouble();
+
+  /// The same conservative character cutoff is used by retrieval and prompts.
+  static String readPrefix(String text, double position) =>
+      text.substring(0, _readEnd(text, position));
+
+  static int _readEnd(String text, double position) {
+    var end = (text.length * normalizeReadingPosition(position)).floor();
+    if (end > 0 && end < text.length) {
+      final previous = text.codeUnitAt(end - 1);
+      if (previous >= 0xD800 && previous <= 0xDBFF) end--;
+    }
+    return end;
+  }
+
+  String get allowedChapterContent {
+    final text = currentChapterContent ?? '';
+    if (includesWholeCurrentChapter) return text;
+    return currentChapterId == null ? '' : readPrefix(text, normalizedPosition);
+  }
+
+  String? get surroundingText {
+    final chapter = currentChapterContent;
+    if (chapter == null) {
+      return bookId == null || allowsUnreadContent
+          ? _providedSurroundingText
+          : null;
+    }
+    const maxChars = 1200;
+    if (!allowsUnreadInCurrentChapter) {
+      if (currentChapterId == null) return null;
+      final end = _readEnd(chapter, normalizedPosition);
+      var start = (end - maxChars).clamp(0, end);
+      if (start < end) {
+        final first = chapter.codeUnitAt(start);
+        if (first >= 0xDC00 && first <= 0xDFFF) start++;
+      }
+      final text = chapter.substring(start, end).trim();
+      return text.isEmpty ? null : text;
+    }
+
+    final text = chapter.trim();
+    if (text.isEmpty) return null;
+    if (text.length <= maxChars) return text;
+    final anchor = (normalizedPosition * (text.length - 1)).round();
+    final start = (anchor - maxChars ~/ 2).clamp(0, text.length - maxChars);
+    return text.substring(start, start + maxChars);
+  }
+
+  AiHistoryScope? get historyScope {
+    final book = bookId;
+    final chapter = currentChapterId;
+    if (book == null || chapter == null) return null;
+    final selection = selectedText?.trim();
+    final chapterText = currentChapterContent;
+    var unboundedSelection = false;
+    if (!allowsUnreadInCurrentChapter &&
+        selection != null &&
+        selection.isNotEmpty) {
+      final start = chapterText?.indexOf(selection) ?? -1;
+      unboundedSelection = start < 0 ||
+          start + selection.length > _readEnd(chapterText!, normalizedPosition);
+    }
+    return AiHistoryScope(
+      bookId: book,
+      chapterId: chapter,
+      position: normalizedPosition,
+      // A deliberately selected passage is safe to use now. If we cannot
+      // prove it was within the cutoff, it is unsafe to replay automatically.
+      includesUnboundedText: allowsUnreadInCurrentChapter || unboundedSelection,
+    );
+  }
 
   AgentContext copyWith({
     int? bookId,
@@ -351,8 +542,10 @@ class AgentContext {
     double? currentPosition,
     String? selectedText,
     String? surroundingText,
+    String? currentChapterContent,
     SpoilerProtectionLevel? spoilerProtectionLevel,
     bool? unreadContentAuthorized,
+    bool? chapterUnreadContentAuthorized,
   }) {
     return AgentContext(
       bookId: bookId ?? this.bookId,
@@ -362,28 +555,38 @@ class AgentContext {
       currentChapterOrder: currentChapterOrder ?? this.currentChapterOrder,
       currentPosition: currentPosition ?? this.currentPosition,
       selectedText: selectedText ?? this.selectedText,
-      surroundingText: surroundingText ?? this.surroundingText,
+      surroundingText: surroundingText ?? _providedSurroundingText,
+      currentChapterContent:
+          currentChapterContent ?? this.currentChapterContent,
       spoilerProtectionLevel:
           spoilerProtectionLevel ?? this.spoilerProtectionLevel,
       unreadContentAuthorized:
           unreadContentAuthorized ?? this.unreadContentAuthorized,
+      chapterUnreadContentAuthorized:
+          chapterUnreadContentAuthorized ?? this.chapterUnreadContentAuthorized,
     );
   }
 
-  Map<String, dynamic> toJson() => {
-        if (bookId != null) 'bookId': bookId,
-        if (bookTitle != null) 'bookTitle': bookTitle,
-        if (currentChapterId != null) 'currentChapterId': currentChapterId,
-        if (currentChapterTitle != null)
-          'currentChapterTitle': currentChapterTitle,
-        if (currentChapterOrder != null)
-          'currentChapterOrder': currentChapterOrder,
-        if (currentPosition != null) 'currentPosition': currentPosition,
-        if (selectedText != null) 'selectedText': selectedText,
-        if (surroundingText != null) 'surroundingText': surroundingText,
-        'spoilerProtection': spoilerProtectionLevel.wireName,
-        if (unreadContentAuthorized) 'unreadContentAuthorized': true,
-      };
+  Map<String, dynamic> toJson() {
+    final excerpt = surroundingText;
+    return {
+      if (bookId != null) 'bookId': bookId,
+      if (bookTitle != null) 'bookTitle': bookTitle,
+      if (currentChapterId != null) 'currentChapterId': currentChapterId,
+      if (currentChapterTitle != null)
+        'currentChapterTitle': currentChapterTitle,
+      if (currentChapterOrder != null)
+        'currentChapterOrder': currentChapterOrder,
+      if (currentPosition != null) 'currentPosition': normalizedPosition,
+      if (selectedText != null) 'selectedText': selectedText,
+      if (excerpt != null) 'surroundingText': excerpt,
+      'spoilerProtection': spoilerProtectionLevel.wireName,
+      if (unreadContentAuthorized && allowsUnreadContent)
+        'unreadContentAuthorized': true,
+      if (chapterUnreadContentAuthorized && allowsUnreadInCurrentChapter)
+        'currentChapterUnreadAuthorized': true,
+    };
+  }
 }
 
 enum AgentEventType { status, delta, done }

@@ -769,11 +769,7 @@ class _ReadingBoundary {
 
   String cropChapterContent(int chapterId, String content) {
     if (unrestricted || chapterId != currentChapterId) return content;
-    final end = (content.length * currentPosition)
-        .floor()
-        .clamp(0, content.length)
-        .toInt();
-    return content.substring(0, end);
+    return AgentContext.readPrefix(content, currentPosition);
   }
 
   bool isUnread(int chapterId, int sortOrder, double chapterPosition) {
@@ -820,7 +816,7 @@ Future<_ReadingBoundary> _resolveReadingBoundary(
         .getSingleOrNull();
   }
 
-  final normalizedPosition = _normalizedPosition(position);
+  final normalizedPosition = AgentContext.normalizeReadingPosition(position);
   final hasEarlierChapters = chapter == null || context.bookId == null
       ? false
       : await (db.select(db.chapters)
@@ -831,18 +827,12 @@ Future<_ReadingBoundary> _resolveReadingBoundary(
           .get()
           .then((items) => items.isNotEmpty);
   return _ReadingBoundary(
-    unrestricted: context.unreadContentAuthorized ||
-        context.spoilerProtectionLevel == SpoilerProtectionLevel.fullBook,
+    unrestricted: context.allowsUnreadContent,
     currentChapterId: chapter?.id,
     currentSortOrder: chapter?.sortOrder,
     currentPosition: normalizedPosition,
     hasEarlierChapters: hasEarlierChapters,
   );
-}
-
-double _normalizedPosition(double? value) {
-  if (value == null || !value.isFinite) return 0;
-  return value.clamp(0.0, 1.0).toDouble();
 }
 
 bool _requestsFullBook(Map<String, dynamic> args) => args['scope'] == 'full';

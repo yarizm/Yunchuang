@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'agent_models.dart';
+
 abstract class AIProvider {
   /// Provider display name
   String get name;
@@ -206,7 +208,13 @@ class ChatMessage {
   final String role; // 'user', 'assistant', 'system'
   final String content;
 
-  const ChatMessage({required this.role, required this.content});
+  final AiHistoryScope? readingScope;
+
+  const ChatMessage({
+    required this.role,
+    required this.content,
+    this.readingScope,
+  });
 
   Map<String, String> toMap() => {'role': role, 'content': content};
 }

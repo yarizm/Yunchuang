@@ -31,7 +31,6 @@ class AiChatPanel extends ConsumerStatefulWidget {
   final String? initialPrompt;
   final AiPromptDraft? initialDraft;
   final String? chapterContent;
-  final String? systemContext;
   final AgentContext? agentContext;
   final ValueChanged<AiSourceReference>? onOpenReference;
 
@@ -40,7 +39,6 @@ class AiChatPanel extends ConsumerStatefulWidget {
     this.initialPrompt,
     this.initialDraft,
     this.chapterContent,
-    this.systemContext,
     this.agentContext,
     this.onOpenReference,
   });
@@ -94,24 +92,11 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
   bool get _hasUnsavedAssistantMessages =>
       _messages.any((message) => message.isUnsaved);
 
-  AgentContext get _agentContext {
-    final fallback = widget.agentContext ?? const AgentContext();
-    if (widget.systemContext == null || widget.systemContext!.isEmpty) {
-      return fallback;
-    }
-    return AgentContext(
-      bookId: fallback.bookId,
-      bookTitle: fallback.bookTitle,
-      currentChapterId: fallback.currentChapterId,
-      currentChapterTitle: fallback.currentChapterTitle,
-      currentChapterOrder: fallback.currentChapterOrder,
-      currentPosition: fallback.currentPosition,
-      selectedText: fallback.selectedText,
-      surroundingText: fallback.surroundingText ?? widget.systemContext,
-      spoilerProtectionLevel: _spoilerProtectionLevel,
-      unreadContentAuthorized: fallback.unreadContentAuthorized,
-    );
-  }
+  AgentContext get _agentContext =>
+      (widget.agentContext ?? const AgentContext()).copyWith(
+        currentChapterContent: widget.chapterContent,
+        spoilerProtectionLevel: _spoilerProtectionLevel,
+      );
 
   @override
   void initState() {
@@ -243,6 +228,7 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
       attachments: AiPromptDraft.attachmentsFromMetadata(message.metadataJson),
       toolEvents: toolEventsFromMetadata(message.metadataJson),
       sourceReferences: AiSourceReference.fromMetadata(message.metadataJson),
+      readingScope: AiHistoryScope.fromMetadata(message.metadataJson),
     );
   }
 
@@ -324,6 +310,7 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
     bool userAlreadyPersisted = false,
     bool pendingPersistenceChecked = false,
     bool unreadContentAuthorized = false,
+    bool chapterUnreadContentAuthorized = false,
   }) async {
     if (draft.instruction.trim().isEmpty || !_canStartSend) {
       return;
@@ -336,14 +323,21 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
     if (!_canStartSend) return;
     if (!await _ensureProviderConfigured()) return;
     if (!mounted || !_canStartSend) return;
+    final requestContext = _agentContext.copyWith(
+      unreadContentAuthorized: unreadContentAuthorized,
+      chapterUnreadContentAuthorized: chapterUnreadContentAuthorized,
+    );
+    final requestDraft = draft.forContext(requestContext);
+    final requestScope = requestContext.historyScope;
     final requestId = ++_sendRequestId;
     final cancellation = AIRequestCancellation();
     _activeCancellation = cancellation;
     final userMessage = existingUserMessage ??
         ChatMsg(
           role: 'user',
-          content: draft.instruction.trim(),
-          attachments: draft.attachments,
+          content: requestDraft.instruction.trim(),
+          attachments: requestDraft.attachments,
+          readingScope: requestScope,
         );
     setState(() {
       if (existingUserMessage == null) _messages.add(userMessage);
@@ -354,9 +348,6 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
     _scrollToBottom(force: true);
 
     final service = ref.read(aiServiceProvider);
-    final requestContext = _agentContext.copyWith(
-      unreadContentAuthorized: unreadContentAuthorized,
-    );
     final buffer = StringBuffer();
     var assistantAdded = false;
     var retryWithUnreadAccess = false;
@@ -408,7 +399,9 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
       );
       if (!_isActiveSend(requestId)) return;
       if (!userAlreadyPersisted) {
-        final metadataJson = await draft.toPersistedMetadataJson();
+        final metadataJson = await requestDraft.toPersistedMetadataJson(
+          historyScope: requestScope,
+        );
         if (!_isActiveSend(requestId)) return;
         await service.appendMessage(
           _conversationId!,
@@ -420,16 +413,20 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
       }
       if (!_isActiveSend(requestId)) return;
 
-      final history = _buildModelHistory(userMessage);
+      final history = _buildModelHistory(userMessage, requestContext);
 
       setState(() {
-        _messages.add(
-            const ChatMsg(role: 'assistant', content: '', isStreaming: true));
+        _messages.add(ChatMsg(
+          role: 'assistant',
+          content: '',
+          isStreaming: true,
+          readingScope: requestScope,
+        ));
         assistantAdded = true;
       });
 
       await for (final event in ref.read(aiAgentServiceProvider).send(
-            draft,
+            requestDraft,
             context: requestContext,
             history: history,
             persona: _selectedPersona,
@@ -546,6 +543,7 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
         userAlreadyPersisted: true,
         pendingPersistenceChecked: true,
         unreadContentAuthorized: true,
+        chapterUnreadContentAuthorized: chapterUnreadContentAuthorized,
       );
     }
   }
@@ -557,13 +555,15 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
         result['requiresConfirmation'] == true;
   }
 
-  Future<bool> _confirmUnreadAccess() async {
+  Future<bool> _confirmUnreadAccess({String? reason}) async {
     if (!mounted) return false;
     return await showDialog<bool>(
           context: context,
           builder: (dialogContext) => AlertDialog(
             title: const Text('可能包含剧透'),
-            content: const Text('AI 需要检索当前阅读位置之后的内容。本次问题是否允许访问？'),
+            content: Text(
+              reason ?? 'AI 需要检索当前阅读位置之后的内容。本次问题是否允许访问？',
+            ),
             actions: [
               TextButton(
                 onPressed: () => Navigator.pop(dialogContext, false),
@@ -581,7 +581,12 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
 
   bool _isActiveSend(int requestId) => mounted && requestId == _sendRequestId;
 
-  List<ChatMessage> _buildModelHistory(ChatMsg currentUserMessage) {
+  List<ChatMessage> _buildModelHistory(
+    ChatMsg currentUserMessage,
+    AgentContext requestContext,
+  ) {
+    final restricted = requestContext.bookId != null &&
+        requestContext.spoilerProtectionLevel != SpoilerProtectionLevel.fullBook;
     final recent = <ChatMessage>[];
     var remainingChars = AIAgentService.maxHistoryChars;
 
@@ -593,6 +598,14 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
         continue;
       }
 
+      final scope = message.readingScope;
+      if (restricted &&
+          (scope == null ||
+              scope.bookId != requestContext.bookId ||
+              scope.includesUnboundedText)) {
+        // Do not decode attachments from older, unverified or privileged turns.
+        break;
+      }
       final estimatedLength = message.modelHistoryContentLength;
       if (estimatedLength == 0) continue;
       if (estimatedLength > remainingChars) break;
@@ -600,7 +613,11 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
       final content = message.toModelHistoryContent().trim();
       if (content.isEmpty) continue;
       if (content.length > remainingChars) break;
-      recent.add(ChatMessage(role: message.role, content: content));
+      recent.add(ChatMessage(
+        role: message.role,
+        content: content,
+        readingScope: scope,
+      ));
       remainingChars -= content.length;
     }
 
@@ -716,6 +733,8 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
   String _assistantMetadataJson(ChatMsg message) {
     return jsonEncode({
       'toolEvents': message.toolEvents,
+      if (message.readingScope case final scope?)
+        AiHistoryScope.metadataKey: scope.toJson(),
       'references':
           message.sourceReferences.map((item) => item.toJson()).toList(),
     });
@@ -1698,26 +1717,33 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
   }
 
   Widget _buildShortcuts() {
+    final requestContext = _agentContext;
+    if (requestContext.currentChapterContent?.trim().isNotEmpty != true) {
+      return const SizedBox.shrink();
+    }
+    final readOnly =
+        requestContext.spoilerProtectionLevel == SpoilerProtectionLevel.strict &&
+            !requestContext.includesWholeCurrentChapter;
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         children: [
           _buildShortcutChip(
-            '总结本章',
-            '请只根据随附的“本章内容”总结本章的核心内容与主要情节。'
-                '不要转而回答历史对话中的问题，不要引入未在附件中出现的后续情节。',
+            readOnly ? '总结已读部分' : '总结本章',
+            '请只根据随附的正文，总结其核心内容与主要情节。'
+                '不要转而回答历史对话中的问题，不要引入附件之外的情节。',
           ),
           const SizedBox(width: 8),
           _buildShortcutChip(
-            '本章提纲',
-            '请只根据随附的“本章内容”，用层次化要点列出本章提纲。'
-                '忽略旧对话的未完成话题，不要分析其他章节。',
+            readOnly ? '已读部分提纲' : '本章提纲',
+            '请只根据随附的正文，用层次化要点列出提纲。'
+                '忽略旧对话的未完成话题，不要分析其他内容。',
           ),
           const SizedBox(width: 8),
           _buildShortcutChip(
-            '续写本章',
-            '请只以随附的“本章内容”为上文，延续其故事发展、叙事视角和文风合理续写。'
+            readOnly ? '从已读处续写' : '续写本章',
+            '请只以随附的正文为上文，延续其故事发展、叙事视角和文风合理续写。'
                 '不要回答旧问题，也不要声称已知道原作后续。',
           ),
         ],
@@ -1728,23 +1754,44 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
   Widget _buildShortcutChip(String label, String instruction) {
     return ActionChip(
       label: Text(label),
-      onPressed: !_canStartSend
-          ? null
-          : () {
-              final content = widget.chapterContent;
-              _sendDraft(AiPromptDraft(
-                instruction: instruction,
-                attachments: content == null || content.isEmpty
-                    ? const []
-                    : [
-                        AiAttachment(
-                          id: 'chapter-${DateTime.now().microsecondsSinceEpoch}',
-                          title: '本章内容',
-                          content: content,
-                        ),
-                      ],
-              ));
-            },
+      onPressed: _canStartSend ? () => _sendChapterShortcut(instruction) : null,
+    );
+  }
+
+  Future<void> _sendChapterShortcut(String instruction) async {
+    var requestContext = _agentContext;
+    var authorized = false;
+    if (requestContext.spoilerProtectionLevel == SpoilerProtectionLevel.ask &&
+        !requestContext.includesWholeCurrentChapter) {
+      authorized = await _confirmUnreadAccess(
+        reason: '此操作可以使用本章未读正文。本次是否允许？',
+      );
+      if (!mounted || !_canStartSend) return;
+      requestContext = _agentContext.copyWith(
+        chapterUnreadContentAuthorized: authorized,
+      );
+    }
+    final chapter = requestContext.allowedChapterContent;
+    if (chapter.trim().isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('当前没有可用的章节正文，请先阅读本章的一部分。')),
+      );
+      return;
+    }
+    await _sendDraft(
+      AiPromptDraft(
+        instruction: instruction,
+        attachments: [
+          AiAttachment(
+            id: 'chapter-${DateTime.now().microsecondsSinceEpoch}',
+            title:
+                requestContext.includesWholeCurrentChapter ? '本章内容' : '本章已读内容',
+            content: chapter,
+            kind: AiAttachment.chapterKind,
+          ),
+        ],
+      ),
+      chapterUnreadContentAuthorized: authorized,
     );
   }
 

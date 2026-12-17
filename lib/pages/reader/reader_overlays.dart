@@ -143,29 +143,10 @@ class ReaderOverlays {
     String? initialPrompt,
     AiPromptDraft? initialDraft,
     String? selectedText,
-    String? surroundingText,
     SpoilerProtectionLevel spoilerProtectionLevel =
         SpoilerProtectionLevel.strict,
     ValueChanged<AiSourceReference>? onOpenReference,
   }) {
-    // 构造 system context
-    String? systemContext;
-    if (book?.title != null ||
-        chapter?.title != null ||
-        surroundingText != null) {
-      final parts = <String>[];
-      if (book?.title != null) parts.add('书名：《${book!.title}》');
-      if (chapter?.title != null) parts.add('章节：${chapter!.title}');
-      if (surroundingText != null) {
-        parts.add(
-            '前后文：${surroundingText.length > 1000 ? '${surroundingText.substring(0, 1000)}…' : surroundingText}');
-      }
-      final contextInstruction = selectedText?.trim().isNotEmpty == true
-          ? '请就用户选中的文本进行解答。'
-          : '请结合当前阅读上下文回答。';
-      systemContext = '用户正在阅读，${parts.join('；')}。$contextInstruction';
-    }
-
     final effectiveDraft = resolveInitialDraft(
       initialDraft: initialDraft,
       initialPrompt: initialPrompt,
@@ -203,7 +184,6 @@ class ReaderOverlays {
                     initialPrompt: effectiveInitialPrompt,
                     initialDraft: effectiveDraft,
                     chapterContent: chapterContent,
-                    systemContext: systemContext,
                     agentContext: AgentContext(
                       bookId: bookId,
                       bookTitle: book?.title,
@@ -212,7 +192,6 @@ class ReaderOverlays {
                       currentChapterOrder: controller.currentChapterIndex,
                       currentPosition: controller.scrollPosition,
                       selectedText: selectedText,
-                      surroundingText: surroundingText,
                       spoilerProtectionLevel: spoilerProtectionLevel,
                     ),
                     onOpenReference: onOpenReference == null
@@ -257,6 +236,7 @@ class ReaderOverlays {
           id: 'selection-${DateTime.now().microsecondsSinceEpoch}',
           title: '选中文本',
           content: text,
+          kind: AiAttachment.selectionKind,
         ),
       ],
     );

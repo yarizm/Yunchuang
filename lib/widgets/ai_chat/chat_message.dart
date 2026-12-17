@@ -17,6 +17,7 @@ class ChatMsg {
   final bool retryUserPersisted;
   final bool isUnsaved;
   final bool isPersisting;
+  final AiHistoryScope? readingScope;
 
   const ChatMsg({
     required this.role,
@@ -30,6 +31,7 @@ class ChatMsg {
     this.retryUserPersisted = false,
     this.isUnsaved = false,
     this.isPersisting = false,
+    this.readingScope,
   });
 
   ChatMsg copyWith({
@@ -53,6 +55,7 @@ class ChatMsg {
       retryUserPersisted: retryUserPersisted,
       isUnsaved: isUnsaved ?? this.isUnsaved,
       isPersisting: isPersisting ?? this.isPersisting,
+      readingScope: readingScope,
     );
   }
 

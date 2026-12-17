@@ -1415,16 +1415,6 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     return content;
   }
 
-  String? _currentSurroundingText() {
-    if (_chapters.isEmpty) return null;
-    final idx = _controller.currentChapterIndex;
-    if (idx < 0 || idx >= _chapterContents.length) return null;
-    return ReaderOverlays.surroundingTextAtPosition(
-      _readableText(_chapterContents[idx]),
-      _controller.scrollPosition,
-    );
-  }
-
   Stream<PassageChapter> _passageChapters(List<Chapter> chapters) async* {
     final dao = ref.read(bookDaoProvider);
     final bookId = widget.bookId;
@@ -1691,7 +1681,6 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       chapterContent: content,
       initialPrompt: initialPrompt,
       selectedText: selectedText,
-      surroundingText: _currentSurroundingText(),
       spoilerProtectionLevel:
           ref.read(spoilerProtectionProvider).levelFor(widget.bookId),
       onOpenReference: _openAiSourceReference,

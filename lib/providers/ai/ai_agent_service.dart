@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:drift/drift.dart';
+
 import '../../database/app_database.dart';
 import '../../database/daos/book_dao.dart';
 import 'agent_models.dart';
@@ -24,12 +26,14 @@ class AIAgentService {
 
   final AIService aiService;
   final AgentToolRegistry tools;
+  final AppDatabase _database;
 
   AIAgentService({
     required this.aiService,
     required AppDatabase database,
     AgentToolRegistry? toolRegistry,
-  }) : tools = toolRegistry ?? _defaultTools(database);
+  })  : _database = database,
+        tools = toolRegistry ?? _defaultTools(database);
 
   static AgentToolRegistry _defaultTools(AppDatabase database) {
     final bookContentService = AIBookContentService(BookDao(database));
@@ -48,7 +52,7 @@ class AIAgentService {
   }
 
   Stream<AgentEvent> send(
-    AiPromptDraft draft, {
+    AiPromptDraft inputDraft, {
     required AgentContext context,
     List<ChatMessage> history = const [],
     AiPersona? persona,
@@ -79,7 +83,14 @@ class AIAgentService {
         },
       );
     }
-    final preparedHistory = _prepareHistory(history);
+    final draft = inputDraft.forContext(context);
+    final preparedHistory = await _prepareHistory(history, context);
+    if (context.bookId != null &&
+        !context.allowsUnreadContent &&
+        persona?.type == 'character') {
+      yield const AgentEvent.status('防剧透模式下，本轮未载入基于全书内容的角色人格。');
+      persona = null;
+    }
     final systemPrompt = _buildSystemPrompt(
       context,
       persona: persona,
@@ -629,12 +640,14 @@ $skillPrompt
   }
 
   String _spoilerPolicyPrompt(AgentContext context) {
-    if (context.unreadContentAuthorized) {
+    if (context.unreadContentAuthorized && context.allowsUnreadContent) {
       return '用户已经临时授权本次问题访问未读内容。需要后续章节时可将工具参数 scope 设为 full；回答必须明确提示包含未读内容。';
     }
     return switch (context.spoilerProtectionLevel) {
       SpoilerProtectionLevel.strict =>
         '当前为严格防剧透模式。工具 scope 必须保持 read，不得请求、推测或透露当前阅读位置之后的内容。',
+      SpoilerProtectionLevel.ask when context.allowsUnreadInCurrentChapter =>
+        '用户只授权这次快捷指令使用本章未读正文，并未授权访问全书。不要用工具查看其他章节的未读内容。',
       SpoilerProtectionLevel.ask =>
         '当前为访问前询问模式。默认使用 scope=read；只有用户明确询问后续剧情、结局或要求全书信息时，才可使用 scope=full 请求本次授权。',
       SpoilerProtectionLevel.fullBook =>
@@ -642,7 +655,58 @@ $skillPrompt
     };
   }
 
-  List<ChatMessage> _prepareHistory(List<ChatMessage> history) {
+  Future<List<ChatMessage>> _prepareHistory(
+    List<ChatMessage> history,
+    AgentContext context,
+  ) async {
+    final bookId = context.bookId;
+    final chapterId = context.currentChapterId;
+    final restricted = bookId != null &&
+        context.spoilerProtectionLevel != SpoilerProtectionLevel.fullBook;
+    if (restricted && chapterId == null) return const [];
+
+    // Use live chapter IDs/order, not a stale index stored in a conversation.
+    // Old IDs cannot authorize history after a book is split into new chapters.
+    final chapterOrders = <int, int>{};
+    if (restricted) {
+      final precedingChapterIds = history
+          .map((message) => message.readingScope)
+          .whereType<AiHistoryScope>()
+          .where((scope) =>
+              scope.bookId == bookId &&
+              scope.chapterId != chapterId &&
+              !scope.includesUnboundedText)
+          .map((scope) => scope.chapterId)
+          .toSet();
+      if (precedingChapterIds.isNotEmpty) {
+        final chapters = _database.chapters;
+        final query = _database.selectOnly(chapters)
+          ..addColumns([chapters.id, chapters.sortOrder])
+          ..where(chapters.bookId.equals(bookId) &
+              chapters.id.isIn({chapterId!, ...precedingChapterIds}));
+        for (final row in await query.get()) {
+          chapterOrders[row.read(chapters.id)!] = row.read(chapters.sortOrder)!;
+        }
+      }
+    }
+
+    bool canReuse(AiHistoryScope? scope) {
+      if (!restricted) return true;
+      if (scope == null ||
+          scope.bookId != bookId ||
+          scope.includesUnboundedText) {
+        return false;
+      }
+      if (scope.chapterId == chapterId) {
+        return scope.position <= context.normalizedPosition;
+      }
+      final sourceOrder = chapterOrders[scope.chapterId];
+      final currentOrder = chapterOrders[chapterId];
+      return sourceOrder != null &&
+          currentOrder != null &&
+          sourceOrder < currentOrder;
+    }
+
     final safeMessages = history
         .where(
             (message) => message.role == 'user' || message.role == 'assistant')
@@ -653,6 +717,9 @@ $skillPrompt
 
     for (var index = safeMessages.length - 1; index >= 0; index--) {
       final message = safeMessages[index];
+      // Keep a contiguous, verifiable suffix. Later turns may depend on the
+      // blocked turn; do not stitch two different privilege contexts together.
+      if (!canReuse(message.readingScope)) break;
       final content = _truncatePromptText(
         message.content.trim(),
         maxHistoryMessageChars,
