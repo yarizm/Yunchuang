@@ -103,6 +103,16 @@ void main() {
     await _settleReader(tester);
     expect(fixture.provider.plannerPayloads.single, contains('[本章内容]'));
     expect(fixture.provider.streamPayloads.single, contains(_unreadMarker));
+    expect(
+      fixture.provider.allPayloads,
+      contains('"currentChapterUnreadAuthorized":true'),
+    );
+    expect(
+      fixture.provider.allPayloads,
+      isNot(contains('"unreadContentAuthorized":true')),
+      reason:
+          'Approving a shortcut must not authorize searching the full book.',
+    );
 
     fixture.provider.clear();
     fixture.provider.answer = '只谈已读部分';
