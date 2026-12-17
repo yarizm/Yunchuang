@@ -30,6 +30,7 @@ class EpubReader extends FormatReader {
   final ValueChanged<String>? onAiAction;
   final ValueChanged<String>? onTranslateAction;
   final void Function(String text, int start, int end)? onTtsAction;
+  final void Function(String text, int start, int end)? onReadPassageAction;
   final void Function(String text, int start, int end)? onVocabularyAction;
   final void Function(String text, int start, int end)? onHighlightAction;
   final void Function(String text, int start, int end)? onNoteAction;
@@ -57,6 +58,7 @@ class EpubReader extends FormatReader {
     this.onAiAction,
     this.onTranslateAction,
     this.onTtsAction,
+    this.onReadPassageAction,
     this.onVocabularyAction,
     this.onHighlightAction,
     this.onNoteAction,
@@ -389,6 +391,11 @@ class _EpubReaderState extends State<EpubReader> {
                               text,
                               chunk.startOffset + start,
                               chunk.startOffset + end,
+                            ),
+                    onReadPassage: widget.onReadPassageAction == null
+                        ? null
+                        : (text, start, end) => widget.onReadPassageAction!(
+                              text, chunk.startOffset + start, chunk.startOffset + end,
                             ),
                     onTranslate: widget.onTranslateAction,
                     onAi: (text) => widget.onAiAction?.call(text),

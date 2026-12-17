@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../providers/ai/agent_models.dart';
 
-/// AI 回复下方的「来源」卡片。
+/// AI 回复下方的检索候选卡片，不保证每条都被模型引用。
 ///
 /// 从 `AiChatPanel` 拆出来：它只需要一组引用和一个点击回调，不碰面板状态。
 class AiSourceReferenceList extends StatelessWidget {
@@ -17,7 +17,7 @@ class AiSourceReferenceList extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-      final theme = Theme.of(context);
+    final theme = Theme.of(context);
     final visibleReferences = references.take(6).toList(growable: false);
     return Padding(
       padding: const EdgeInsets.only(top: 12),
@@ -43,7 +43,7 @@ class AiSourceReferenceList extends StatelessWidget {
                   ),
                   const SizedBox(width: 6),
                   Text(
-                    '引用来源',
+                    '检索到的相关原文',
                     style: theme.textTheme.labelMedium?.copyWith(
                       color: theme.colorScheme.primary,
                       fontWeight: FontWeight.w700,

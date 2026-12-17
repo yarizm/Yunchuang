@@ -27,6 +27,7 @@ class TxtReader extends FormatReader {
   final ValueChanged<String>? onAiAction;
   final ValueChanged<String>? onTranslateAction;
   final void Function(String text, int start, int end)? onTtsAction;
+  final void Function(String text, int start, int end)? onReadPassageAction;
   final void Function(String text, int start, int end)? onVocabularyAction;
   final void Function(String text, int start, int end)? onHighlightAction;
   final void Function(String text, int start, int end)? onNoteAction;
@@ -53,6 +54,7 @@ class TxtReader extends FormatReader {
     this.onAiAction,
     this.onTranslateAction,
     this.onTtsAction,
+    this.onReadPassageAction,
     this.onVocabularyAction,
     this.onHighlightAction,
     this.onNoteAction,
@@ -244,6 +246,11 @@ class _TxtReaderState extends State<TxtReader> {
                       paragraph.startOffset + start,
                       paragraph.startOffset + end,
                     ),
+            onReadPassage: widget.onReadPassageAction == null
+                ? null
+                : (text, start, end) => widget.onReadPassageAction!(
+                      text, paragraph.startOffset + start, paragraph.startOffset + end,
+                    ),
             onTranslate: widget.onTranslateAction,
             onAi: widget.onAiAction,
           ),
@@ -379,6 +386,17 @@ class _TxtReaderState extends State<TxtReader> {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
+            if (widget.onReadPassageAction != null)
+              IconButton(
+                icon: const Icon(Icons.manage_search_outlined, size: 22),
+                tooltip: '查前文',
+                onPressed: () {
+                  widget.onReadPassageAction!(
+                    _selectedText, _selectionStart, _selectionEnd,
+                  );
+                  setState(() => _selectedText = '');
+                },
+              ),
             if (widget.onTtsAction != null)
               IconButton(
                 icon: const Icon(Icons.volume_up_outlined, size: 22),

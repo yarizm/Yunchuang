@@ -30,6 +30,7 @@ class PagedReader extends FormatReader {
   final ValueChanged<String>? onAiAction;
   final ValueChanged<String>? onTranslateAction;
   final void Function(String text, int start, int end)? onTtsAction;
+  final void Function(String text, int start, int end)? onReadPassageAction;
   final void Function(String text, int start, int end)? onVocabularyAction;
   final void Function(String text, int start, int end)? onHighlightAction;
   final void Function(String text, int start, int end)? onNoteAction;
@@ -66,6 +67,7 @@ class PagedReader extends FormatReader {
     this.onAiAction,
     this.onTranslateAction,
     this.onTtsAction,
+    this.onReadPassageAction,
     this.onVocabularyAction,
     this.onHighlightAction,
     this.onNoteAction,
@@ -773,6 +775,11 @@ class _PagedReaderState extends State<PagedReader> {
                                   t,
                                   paragraphStart + s,
                                   paragraphStart + e,
+                                ),
+                        onReadPassage: widget.onReadPassageAction == null
+                            ? null
+                            : (text, start, end) => widget.onReadPassageAction!(
+                                  text, paragraphStart + start, paragraphStart + end,
                                 ),
                         onTranslate: widget.onTranslateAction,
                         onAi: (t) => widget.onAiAction?.call(t),

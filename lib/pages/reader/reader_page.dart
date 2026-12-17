@@ -22,6 +22,7 @@ import '../../utils/sentence_splitter.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/app_background.dart';
 import '../../widgets/glass_container.dart';
+import '../../services/reader_passage_search.dart';
 import '../../services/tts_media_session.dart';
 import '../../services/tts_playback_checkpoint_store.dart';
 import '../../services/tts_service.dart';
@@ -44,6 +45,7 @@ import 'epub_reader.dart';
 import 'paged_reader.dart';
 import 'pdf_reader.dart';
 import 'reader_controller.dart';
+import 'read_passage_sheet.dart';
 import 'reader_data_loader.dart';
 import 'reader_navigation_history.dart';
 import 'reader_overlays.dart';
@@ -1423,6 +1425,143 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     );
   }
 
+  Stream<PassageChapter> _passageChapters(List<Chapter> chapters) async* {
+    final dao = ref.read(bookDaoProvider);
+    final bookId = widget.bookId;
+    final isEpub = _book?.format == 'epub';
+    for (var i = 0; i < chapters.length; i += 24) {
+      final end = (i + 24).clamp(i, chapters.length);
+      final batch = chapters.sublist(i, end);
+      final contents = await dao.getChapterContentBatch(
+        bookId,
+        batch.map((chapter) => chapter.id).toList(growable: false),
+      );
+      final rows = [
+        for (final chapter in batch)
+          if (contents[chapter.id] case final String text)
+            (id: chapter.id, title: chapter.title, text: text),
+      ];
+      final texts = isEpub
+          ? await EpubParser.stripHtmlBatch(rows.map((row) => row.text))
+          : rows.map((row) => row.text).toList(growable: false);
+      for (var j = 0; j < rows.length; j++) {
+        yield (id: rows[j].id, title: rows[j].title, text: texts[j]);
+      }
+    }
+  }
+
+  Future<ReadPassageResult> _searchReadPassages(
+    String term,
+    List<Chapter> chapters,
+    String selectedChapterText,
+    int readEnd,
+  ) async {
+    final dao = ref.read(bookDaoProvider);
+    final bookId = widget.bookId;
+    final lastChapter = chapters.last;
+    final search = ReadPassageSearch(bookId: bookId, query: term);
+    await for (final chapter in
+        _passageChapters(chapters.sublist(0, chapters.length - 1))) {
+      search.add(chapter);
+    }
+    search.add(
+      (id: lastChapter.id, title: lastChapter.title, text: selectedChapterText),
+      readEnd: readEnd,
+    );
+
+    final byId = {for (final chapter in chapters) chapter.id: chapter};
+    final notes = <({Note note, Chapter chapter})>[];
+    for (final note in await dao.notesOnChapters(bookId)) {
+      final chapter = byId[note.chapterId];
+      if (chapter == null || note.type == 'bookmark') continue;
+      if (!search.matches(note.selectedText) && !search.matches(note.content)) {
+        continue;
+      }
+      if (chapter.id == lastChapter.id) {
+        final start = note.positionStart;
+        final selected = note.selectedText;
+        final end = note.positionEnd ??
+            (start == null || selected == null
+                ? null
+                : start + selected.length);
+        if (start == null || end == null || start < 0 || end <= start ||
+            end > readEnd) {
+          continue;
+        }
+        if (selected != null && selected.isNotEmpty &&
+            selectedChapterText.substring(start, end).trim() != selected.trim()) {
+          continue;
+        }
+      }
+      notes.add((note: note, chapter: chapter));
+    }
+    notes.sort((a, b) {
+      final byChapter = b.chapter.sortOrder.compareTo(a.chapter.sortOrder);
+      if (byChapter != 0) return byChapter;
+      return (b.note.positionStart ?? -1).compareTo(a.note.positionStart ?? -1);
+    });
+
+    return (
+      first: search.first,
+      recent: search.recent,
+      notes: [
+        for (final entry in notes.take(5))
+          (
+            chapter: entry.chapter.title,
+            excerpt: [
+              if (entry.note.selectedText?.trim().isNotEmpty ?? false)
+                entry.note.selectedText!.trim(),
+              if (entry.note.content?.trim().isNotEmpty ?? false)
+                entry.note.content!.trim(),
+            ].join('\n'),
+            locator: ReaderLocator(
+              bookId: bookId,
+              chapterId: entry.chapter.id,
+              textOffsetStart: entry.note.positionStart,
+              textOffsetEnd: entry.note.positionEnd,
+              selectedText: entry.note.selectedText,
+            ),
+          ),
+      ],
+    );
+  }
+
+  Future<void> _openReadPassage(
+    String selectedText, int startOffset, int endOffset,
+  ) async {
+    final term = selectedText.trim();
+    if (term.isEmpty) return;
+    if (term.length > 120) {
+      _showReaderMessage('查前文最多支持 120 个字符，请缩短选区。');
+      return;
+    }
+
+    final index = _controller.currentChapterIndex;
+    if (index < 0 || index >= _chapters.length ||
+        index >= _chapterContents.length) {
+      return;
+    }
+    final text = _readableText(_chapterContents[index]);
+    // 不用章内百分比猜边界，也不在后文里猜同名词的出现位置。
+    if (startOffset < 0 || endOffset <= startOffset || endOffset > text.length ||
+        text.substring(startOffset, endOffset) != selectedText) {
+      _showReaderMessage('无法确认选区在正文中的位置，请重新选择。');
+      return;
+    }
+    final cutoff = endOffset - (selectedText.length - selectedText.trimRight().length);
+    final results = _searchReadPassages(
+      term, _chapters.sublist(0, index + 1), text, cutoff,
+    );
+    final locator = await showModalBottomSheet<ReaderLocator>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => ReadPassageSheet(query: term, results: results),
+    );
+    if (!mounted || locator == null) return;
+    await _applyLocator(locator, recordHistory: true);
+  }
+
   Future<void> _openAiSourceReference(AiSourceReference reference) async {
     if (reference.bookId != null && reference.bookId != widget.bookId) return;
     final locator = reference.locator ??
@@ -1432,7 +1571,69 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           chapterPosition: reference.chapterPosition,
           query: reference.query,
         );
-    await _applyLocator(locator, recordHistory: true);
+    if (locator.bookId != widget.bookId) return;
+    if (_chapters.any((chapter) => chapter.id == locator.chapterId) ||
+        (_book?.format == 'pdf' && locator.pageNumber != null &&
+          locator.pageNumber! < _chapters.length)) {
+      await _applyLocator(locator, recordHistory: true);
+      return;
+    }
+
+    final anchor = locator.selectedText?.trim();
+    final excerpt = reference.snippet.trim();
+    final excerptAnchor = excerpt.replaceAll(RegExp(r'^[…]+|[…]+$'), '').trim();
+    final hasContext = (locator.contextBefore?.trim().length ?? 0) >= 4 ||
+        (locator.contextAfter?.trim().length ?? 0) >= 4;
+    final exact = anchor != null && (anchor.length >= 12 || hasContext)
+        ? anchor
+        : excerptAnchor.length >= 8 ? excerptAnchor : '';
+    final usesAnchor = exact == anchor;
+    final search = StalePassageSearch(
+      bookId: widget.bookId,
+      exactAnchor: exact,
+      contextBefore: usesAnchor ? locator.contextBefore : null,
+      contextAfter: usesAnchor ? locator.contextAfter : null,
+      contextHash: usesAnchor ? locator.contextHash : null,
+    );
+    if (reference.type == 'chapter' && exact.isNotEmpty &&
+        _book?.format != 'pdf') {
+      var completed = false;
+      try {
+        await for (final chapter in _passageChapters(List.of(_chapters))) {
+          if (!mounted) return;
+          search.add(chapter);
+        }
+        completed = true;
+      } catch (error, stackTrace) {
+        developer.log('Unable to recover a previous AI source',
+          error: error, stackTrace: stackTrace);
+      }
+      if (!mounted) return;
+      final target = completed ? search.result : null;
+      if (target != null) {
+        await _applyLocator(target, recordHistory: true);
+        return;
+      }
+    }
+
+    if (!mounted) return;
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(search.ambiguous ? '原文有多处相同内容' : '旧引用无法定位'),
+        content: SingleChildScrollView(
+          child: SelectableText(
+            excerpt.isEmpty ? '这条引用没有保存可供查找的原文。' : excerpt,
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('关闭'),
+          ),
+        ],
+      ),
+    );
   }
 
   void _showAiPanel(
@@ -2045,6 +2246,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         onAiAction: (text) => _showAiPanel(null, text),
         onTranslateAction: translationEnabled ? _handleTranslation : null,
         onTtsAction: _startTtsFromSelection,
+        onReadPassageAction: _openReadPassage,
         onVocabularyAction: _handleVocabulary,
         onNoteAction: _handleNote,
         locatorHighlightStart: _locatorHighlightStart,
@@ -2076,6 +2278,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         onAiAction: (text) => _showAiPanel(null, text),
         onTranslateAction: translationEnabled ? _handleTranslation : null,
         onTtsAction: _startTtsFromSelection,
+        onReadPassageAction: _openReadPassage,
         onVocabularyAction: _handleVocabulary,
         onNoteAction: _handleNote,
         locatorHighlightStart: _locatorHighlightStart,
@@ -2105,6 +2308,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         onAiAction: (text) => _showAiPanel(null, text),
         onTranslateAction: translationEnabled ? _handleTranslation : null,
         onTtsAction: _startTtsFromSelection,
+        onReadPassageAction: _openReadPassage,
         onVocabularyAction: _handleVocabulary,
         onNoteAction: _handleNote,
         locatorHighlightStart: _locatorHighlightStart,

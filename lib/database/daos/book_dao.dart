@@ -289,6 +289,22 @@ class BookDao extends DatabaseAccessor<AppDatabase> with _$BookDaoMixin {
         .getSingleOrNull();
   }
 
+  Future<Map<int, String>> getChapterContentBatch(
+    int bookId,
+    List<int> chapterIds,
+  ) async {
+    if (chapterIds.isEmpty) return const {};
+    final rows = await (selectOnly(chapters)
+          ..addColumns([chapters.id, chapters.content])
+          ..where(chapters.bookId.equals(bookId) & chapters.id.isIn(chapterIds)))
+        .get();
+    return {
+      for (final row in rows)
+        if (row.read(chapters.content) case final String text)
+          row.read(chapters.id)!: text,
+    };
+  }
+
   Future<int> insertChapter(ChaptersCompanion entry) =>
       into(chapters).insert(entry);
 

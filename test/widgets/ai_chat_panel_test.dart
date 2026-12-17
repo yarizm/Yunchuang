@@ -923,7 +923,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('引用来源'), findsOneWidget);
+    expect(find.text('检索到的相关原文'), findsOneWidget);
     expect(find.text('第一章'), findsOneWidget);
     expect(find.textContaining('方源第一次出现'), findsOneWidget);
     expect(find.byIcon(Icons.chevron_right), findsOneWidget);
@@ -1227,7 +1227,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('这是基于正文证据的回答。'), findsOneWidget);
-    expect(find.text('引用来源'), findsOneWidget);
+    expect(find.text('检索到的相关原文'), findsOneWidget);
     expect(find.text('证据章节'), findsOneWidget);
     expect(find.textContaining('方源在这里留下'), findsOneWidget);
     expect(find.text('正在搜索当前书...'), findsOneWidget);

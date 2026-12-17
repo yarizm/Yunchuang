@@ -48,6 +48,7 @@ List<ContextMenuButtonItem> buildReaderContextMenuItems({
   void Function(String text, int start, int end)? onReadAloud,
   void Function(String text, int start, int end)? onVocabulary,
   ValueChanged<String>? onTranslate,
+  void Function(String text, int start, int end)? onReadPassage,
   void Function(String text)? onAi,
 }) {
   final buttonItems = editableTextState.contextMenuButtonItems;
@@ -142,6 +143,22 @@ List<ContextMenuButtonItem> buildReaderContextMenuItems({
             onVocabulary(selected.text, selected.start, selected.end);
           }
           ContextMenuController.removeAny();
+        },
+      ),
+    );
+  }
+
+  if (onReadPassage != null) {
+    buttonItems.insert(
+      0,
+      ContextMenuButtonItem(
+        label: '查前文',
+        onPressed: () {
+          final selected = selectedRange();
+          ContextMenuController.removeAny();
+          if (selected.text.isNotEmpty) {
+            onReadPassage(selected.text, selected.start, selected.end);
+          }
         },
       ),
     );
