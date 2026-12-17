@@ -843,7 +843,8 @@ void main() {
     expect(result.data['containsUnreadContent'], isFalse);
   });
 
-  test('get_current_reading_context includes selected text', () async {
+  test('get_current_reading_context includes selection and read context',
+      () async {
     final result = await GetCurrentReadingContextTool().run(
       const {},
       const AgentContext(
@@ -851,13 +852,38 @@ void main() {
         bookTitle: '测试书',
         currentChapterId: 2,
         currentChapterTitle: '第一章',
+        currentPosition: 0.5,
         selectedText: '短选中文本',
-        surroundingText: '上下文',
+        currentChapterContent: '上下文未读段',
       ),
     );
 
     expect(result.data['selectedText'], '短选中文本');
     expect(result.data['surroundingText'], '上下文');
+    expect(result.data.values.join(), isNot(contains('未读段')));
+  });
+
+  test('get_current_reading_context omits text it cannot place before cutoff',
+      () async {
+    for (final context in const [
+      AgentContext(
+        bookId: 1,
+        currentChapterId: 2,
+        currentPosition: 0.5,
+        selectedText: '短选中文本',
+        surroundingText: '范围不明的旧上下文',
+      ),
+      AgentContext(
+        bookId: 1,
+        currentChapterId: 2,
+        selectedText: '短选中文本',
+        currentChapterContent: '没有进度时不能发送章节正文',
+      ),
+    ]) {
+      final result = await GetCurrentReadingContextTool().run(const {}, context);
+      expect(result.data['selectedText'], '短选中文本');
+      expect(result.data.containsKey('surroundingText'), isFalse);
+    }
   });
 }
 
