@@ -40,6 +40,9 @@ class BackupService {
   /// 是格式太新。
   static const backupFormatVersion = 4;
   static const _pendingDirectoryName = 'restore_pending';
+  static const _restoreTransactionName = '.restore_transaction';
+  static const _restorePlanName = 'plan.json';
+  static const _restoreCommittedName = 'committed';
 
   /// 沿用旧名，不随项目更名为 yunchuang。
   ///
@@ -512,8 +515,13 @@ class BackupService {
     final directoryProvider = appDirectoryProvider ?? appDataDirectory;
     final appDir = await directoryProvider();
     final pendingDir = Directory(p.join(appDir.path, _pendingDirectoryName));
-    final legacyPending =
-        File(p.join(appDir.path, 'reading_offline_pending.db'));
+    final transaction = Directory(p.join(appDir.path, _restoreTransactionName));
+    final recovered = await _recoverRestore(appDir, pendingDir, transaction);
+    if (recovered != null) return recovered;
+
+    final legacyPending = File(
+      p.join(appDir.path, 'reading_offline_pending.db'),
+    );
     if (!await pendingDir.exists() && await legacyPending.exists()) {
       await pendingDir.create(recursive: true);
       await legacyPending.rename(p.join(pendingDir.path, _databaseName));
@@ -543,114 +551,153 @@ class BackupService {
       // Validation failed (corrupt db, schema newer than this app, etc.).
       // Quarantine the pending restore so the app still starts with existing
       // data instead of failing on every launch.
-      return _quarantinePending(
-        appDir,
-        pendingDir,
-        '待恢复备份校验失败，已隔离: $error',
-      );
+      return _quarantinePending(appDir, pendingDir, '待恢复备份校验失败，已隔离: $error');
     }
 
-    final rollbackDir = Directory(p.join(
-      appDir.path,
-      '.restore_rollback_${DateTime.now().millisecondsSinceEpoch}',
-    ));
-    await rollbackDir.create(recursive: true);
-    final movedCurrent = <String>[];
-    final installed = <String>[];
-    var rollbackSafe = false;
+    final installNames = <String>[
+      _databaseName,
+      _preferencesName,
+      ..._restoreAssetDirectories,
+    ].where((name) => _exists(p.join(pendingDir.path, name))).toList();
+    final replacementNames = <String>[
+      _databaseName,
+      '$_databaseName-wal',
+      '$_databaseName-shm',
+      _preferencesName,
+      ...installNames.where(_restoreAssetDirectories.contains),
+    ];
+    final plan = {
+      for (final name in replacementNames)
+        name: _exists(p.join(appDir.path, name)),
+    };
+
+    // 先原子发布计划，再移动任何原文件。系统杀进程不执行 catch，
+    // 因此恢复所需的信息不能只存在内存里。
+    final originals = Directory(p.join(transaction.path, 'originals'));
+    await originals.create(recursive: true);
+    final planFile = File(p.join(transaction.path, _restorePlanName));
+    final draft = File('${planFile.path}.tmp');
+    await draft.writeAsString(jsonEncode(plan), flush: true);
+    await draft.rename(planFile.path);
 
     try {
-      final replacementNames = <String>[
+      for (final entry in plan.entries) {
+        if (entry.value) {
+          await _renameEntity(
+            p.join(appDir.path, entry.key),
+            p.join(originals.path, entry.key),
+          );
+        }
+      }
+      for (final name in installNames) {
+        await _renameEntity(
+          p.join(pendingDir.path, name),
+          p.join(appDir.path, name),
+        );
+      }
+      // 只有全部换完才创建提交标记。Preferences 仍由 main 在打开数据库
+      // 前消费；若在写入偏好途中终止，preferences.json 留给下一次重放。
+      await File(p.join(transaction.path, _restoreCommittedName)).create();
+    } catch (error) {
+      return (await _recoverRestore(
+        appDir,
+        pendingDir,
+        transaction,
+        restoreError: error,
+      ))!;
+    }
+    return (await _recoverRestore(appDir, pendingDir, transaction))!;
+  }
+
+  static const _restoreAssetDirectories = [
+    'books',
+    'covers',
+    'dictionaries',
+    _backgroundsName,
+  ];
+
+  static bool _exists(String path) =>
+      FileSystemEntity.typeSync(path) != FileSystemEntityType.notFound;
+
+  static Future<RestoreResult?> _recoverRestore(
+    Directory appDir,
+    Directory pendingDir,
+    Directory transaction, {
+    Object? restoreError,
+  }) async {
+    if (!await transaction.exists()) return null;
+    final originals = Directory(p.join(transaction.path, 'originals'));
+    final planFile = File(p.join(transaction.path, _restorePlanName));
+    try {
+      if (await File(
+        p.join(transaction.path, _restoreCommittedName),
+      ).exists()) {
+        await _retireRestoreDirectory(pendingDir);
+        await _retireRestoreDirectory(transaction);
+        return const RestoreResult(RestoreStatus.applied, '备份恢复已完成');
+      }
+      if (!await planFile.exists()) {
+        // 未发布计划时不可能已移动原数据。若原件目录非空，不猜测；
+        // 留存全部内容并报错，避免误删唯一的副本。
+        if (await originals.exists() && !await originals.list().isEmpty) {
+          throw const BackupException('待恢复事务缺少计划，但存在原数据副本');
+        }
+        await _retireRestoreDirectory(transaction);
+        return null;
+      }
+      final plan = jsonDecode(await planFile.readAsString());
+      final allowedNames = {
         _databaseName,
         '$_databaseName-wal',
         '$_databaseName-shm',
         _preferencesName,
-        if (await Directory(p.join(pendingDir.path, 'books')).exists()) 'books',
-        if (await Directory(p.join(pendingDir.path, 'covers')).exists())
-          'covers',
-        if (await Directory(p.join(pendingDir.path, 'dictionaries')).exists())
-          'dictionaries',
-        if (await Directory(p.join(pendingDir.path, _backgroundsName)).exists())
-          _backgroundsName,
-      ];
-      for (final name in replacementNames) {
-        final sourcePath = p.join(appDir.path, name);
-        if (FileSystemEntity.typeSync(sourcePath) !=
-            FileSystemEntityType.notFound) {
-          await _renameEntity(sourcePath, p.join(rollbackDir.path, name));
-          movedCurrent.add(name);
+        ..._restoreAssetDirectories,
+      };
+      if (plan is! Map<String, dynamic> ||
+          !plan.containsKey(_databaseName) ||
+          plan.entries.any(
+            (entry) =>
+                !allowedNames.contains(entry.key) || entry.value is! bool,
+          )) {
+        throw const BackupException('待恢复事务计划无效');
+      }
+      for (final entry in plan.entries) {
+        final installed = p.join(appDir.path, entry.key);
+        final original = p.join(originals.path, entry.key);
+        if (!entry.value || _exists(original)) {
+          // 有原件才覆盖；没有原件说明从未挪走，或前一次回滚已放回。
+          // 当原本没有这个文件时，删除本次安装的文件即可。
+          await _deleteEntity(installed);
+          if (entry.value) await _renameEntity(original, installed);
+        } else if (!_exists(installed)) {
+          throw BackupException('缺少待回滚文件: ${entry.key}');
         }
       }
-
-      for (final name in [
-        _databaseName,
-        // 只是放到应用目录，真正写回 SharedPreferences 在
-        // applyPendingPreferences，由 main() 在拿到 prefs 之后调用。
-        _preferencesName,
-        'books',
-        'covers',
-        'dictionaries',
-        _backgroundsName,
-      ]) {
-        final sourcePath = p.join(pendingDir.path, name);
-        if (FileSystemEntity.typeSync(sourcePath) !=
-            FileSystemEntityType.notFound) {
-          await _renameEntity(sourcePath, p.join(appDir.path, name));
-          installed.add(name);
-        }
-      }
-
-      if (!installed.contains(_databaseName)) {
-        throw const BackupException('待恢复目录中缺少数据库');
-      }
-      await pendingDir.delete(recursive: true);
-      // Restore succeeded: the rollback copy is now disposable.
-      rollbackSafe = true;
-      return const RestoreResult(
-        RestoreStatus.applied,
-        '备份恢复已完成',
+      final result = await _quarantinePending(
+        appDir,
+        pendingDir,
+        restoreError == null
+            ? '备份恢复曾中断，已回滚到原数据'
+            : '恢复失败，已回滚到原数据: $restoreError',
       );
+      await _retireRestoreDirectory(transaction);
+      return result;
     } catch (error) {
-      // Best-effort rollback: try every entry even if one fails, and only
-      // treat the rollback copy as disposable when every original was restored.
-      var rollbackComplete = true;
-      for (final name in installed.reversed) {
-        final installedPath = p.join(appDir.path, name);
-        try {
-          if (FileSystemEntity.typeSync(installedPath) !=
-              FileSystemEntityType.notFound) {
-            await _deleteEntity(installedPath);
-          }
-        } catch (_) {
-          rollbackComplete = false;
-        }
-      }
-      for (final name in movedCurrent.reversed) {
-        final rollbackPath = p.join(rollbackDir.path, name);
-        try {
-          if (FileSystemEntity.typeSync(rollbackPath) !=
-              FileSystemEntityType.notFound) {
-            await _renameEntity(rollbackPath, p.join(appDir.path, name));
-          }
-        } catch (_) {
-          rollbackComplete = false;
-        }
-      }
-      rollbackSafe = rollbackComplete;
-      if (!rollbackComplete) {
-        throw BackupException(
-          '恢复失败且自动回滚不完整，原数据保留在 ${rollbackDir.path}，请手动恢复',
-          error,
-        );
-      }
-      // Rollback succeeded — original data is intact, let the app start.
-      return RestoreResult(RestoreStatus.failed, '恢复失败，已回滚到原数据: $error');
-    } finally {
-      // Only delete the rollback copy when it is safe; otherwise it holds the
-      // only copy of the user's original data.
-      if (rollbackSafe && await rollbackDir.exists()) {
-        await rollbackDir.delete(recursive: true);
-      }
+      throw BackupException('无法完成备份恢复或回滚，已保留恢复事务 ${transaction.path}', error);
+    }
+  }
+
+  /// 先改名脱离启动路径，再尽力删除。不能对事务目录直接递归删除：
+  /// 若进程死在删除中途，可能只剩原件而丢失提交标记。
+  static Future<void> _retireRestoreDirectory(Directory directory) async {
+    if (!await directory.exists()) return;
+    final retired = await directory.rename(
+      '${directory.path}.done_${DateTime.now().microsecondsSinceEpoch}',
+    );
+    try {
+      await retired.delete(recursive: true);
+    } on FileSystemException {
+      // 已脱离活动事务，不妨碍启动或再恢复。
     }
   }
 

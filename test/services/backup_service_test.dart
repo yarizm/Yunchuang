@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
@@ -5,12 +6,15 @@ import 'package:drift/drift.dart' show Value, driftRuntimeOptions;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:yunchuang/database/app_database.dart';
 import 'package:yunchuang/database/daos/book_tts_settings_dao.dart';
 import 'package:yunchuang/database/daos/book_reading_settings_dao.dart';
 import 'package:yunchuang/services/backup_service.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   late Directory tempDirectory;
   late AppDatabase database;
 
@@ -425,6 +429,170 @@ void main() {
       isTrue,
     );
   });
+
+  // 模拟上个进程被终止后留下的文件布局，不对同一进程抛异常；
+  // 测试的入口就是启动时、打开正式数据库前的 applyPendingRestore。
+  for (final phase in [
+    'before plan',
+    'during save',
+    'during install',
+    'after restoring one original',
+    'after commit',
+  ]) {
+    test('startup recovers interrupted restore: $phase', () async {
+      const dbName = 'reading_offline.db';
+      const walName = '$dbName-wal';
+      const book = 'books/book.txt';
+      const preferences = 'preferences.json';
+      final root = tempDirectory.path;
+      final pending = p.join(root, 'restore_pending');
+      final transaction = p.join(root, '.restore_transaction');
+      final originals = p.join(transaction, 'originals');
+
+      Future<void> put(String dir, String name, String data) async {
+        final target = File(p.join(dir, name));
+        await target.parent.create(recursive: true);
+        await target.writeAsString(data);
+      }
+
+      Future<void> move(String dir, String dest, String name) async {
+        await Directory(dest).create(recursive: true);
+        final from = p.join(dir, name);
+        final to = p.join(dest, name);
+        if (await Directory(from).exists()) {
+          await Directory(from).rename(to);
+        } else {
+          await File(from).rename(to);
+        }
+      }
+
+      await put(root, dbName, 'old db');
+      await put(root, walName, 'old wal');
+      await put(root, book, 'old book');
+      await put(root, 'dictionaries/keep.txt', 'original dictionary');
+      await put(pending, dbName, 'new db');
+      await put(pending, book, 'new book');
+      await put(
+        pending,
+        preferences,
+        jsonEncode({
+          'theme': 'sepia',
+          'fontSize': 18,
+          'webdavPassword': 'must not be imported',
+        }),
+      );
+      await Directory(originals).create(recursive: true);
+
+      if (phase == 'before plan') {
+        // Pending is intentionally not a valid SQLite database. If no moves
+        // happened it must still go through normal validation and quarantine.
+        await put(transaction, 'plan.json.tmp', '{"not finished"');
+      } else {
+        await put(
+          transaction,
+          'plan.json',
+          jsonEncode({
+            dbName: true,
+            walName: true,
+            '$dbName-shm': false,
+            preferences: false,
+            'books': true,
+          }),
+        );
+        await move(root, originals, dbName);
+        if (phase != 'during save') {
+          await move(root, originals, walName);
+          await move(root, originals, 'books');
+          await move(pending, root, dbName);
+          await move(pending, root, preferences);
+          if (phase == 'after restoring one original') {
+            await File(p.join(root, dbName)).delete();
+            await move(originals, root, dbName);
+          }
+          if (phase == 'after commit') {
+            await move(pending, root, 'books');
+            await put(transaction, 'committed', '');
+          }
+        }
+      }
+
+      final result = await BackupService.applyPendingRestore(
+        appDirectoryProvider: () async => tempDirectory,
+      );
+      final committed = phase == 'after commit';
+
+      expect(
+        result.status,
+        committed ? RestoreStatus.applied : RestoreStatus.failed,
+      );
+      expect(
+        await File(p.join(root, dbName)).readAsString(),
+        committed ? 'new db' : 'old db',
+      );
+      expect(
+        await File(p.join(root, book)).readAsString(),
+        committed ? 'new book' : 'old book',
+      );
+      expect(await File(p.join(root, walName)).exists(), !committed);
+      if (!committed) {
+        expect(await File(p.join(root, walName)).readAsString(), 'old wal');
+      }
+      expect(
+        await File(p.join(root, 'dictionaries/keep.txt')).readAsString(),
+        'original dictionary',
+      );
+      expect(await File(p.join(root, preferences)).exists(), committed);
+      expect(await Directory(transaction).exists(), isFalse);
+      expect(await Directory(pending).exists(), isFalse);
+      expect(
+        (await BackupService.applyPendingRestore(
+          appDirectoryProvider: () async => tempDirectory,
+        )).status,
+        RestoreStatus.none,
+      );
+
+      // SharedPreferences may have applied only the first key before a kill.
+      // On a committed restore it resumes, without importing credentials or
+      // rolling the installed DB back. On rollback there is nothing to apply.
+      SharedPreferences.setMockInitialValues({
+        'theme': committed ? 'sepia' : 'light',
+        'fontSize': 14,
+        'webdavPassword': 'original',
+      });
+      final prefs = await SharedPreferences.getInstance();
+      expect(
+        await BackupService.applyPendingPreferences(
+          prefs,
+          appDirectoryProvider: () async => tempDirectory,
+        ),
+        committed,
+      );
+      expect(prefs.getInt('fontSize'), committed ? 18 : 14);
+      expect(prefs.getString('theme'), committed ? 'sepia' : 'light');
+      expect(prefs.getString('webdavPassword'), 'original');
+      expect(await File(p.join(root, preferences)).exists(), isFalse);
+    });
+  }
+
+  test(
+    'missing restore plan preserves its original files for recovery',
+    () async {
+      final originals = Directory(
+        p.join(tempDirectory.path, '.restore_transaction', 'originals'),
+      );
+      await originals.create(recursive: true);
+      final preserved = File(p.join(originals.path, 'reading_offline.db'));
+      await preserved.writeAsString('only original');
+
+      await expectLater(
+        BackupService.applyPendingRestore(
+          appDirectoryProvider: () async => tempDirectory,
+        ),
+        throwsA(isA<BackupException>()),
+      );
+      expect(await preserved.readAsString(), 'only original');
+    },
+  );
 
   // 自定义背景图不由数据库行引用，偏好里只存文件名，所以目录必须整份进备份，
   // 否则换设备恢复后偏好指向一个不存在的文件，背景默默消失。
