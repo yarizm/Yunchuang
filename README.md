@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="tool/icon.png" width="96" alt="芸窗 Yunchuang" />
+<img src="tool/icon.png" width="88" alt="芸窗 Yunchuang" />
 
 # 芸窗 Yunchuang
 
@@ -9,155 +9,165 @@
 读到第三百章，忘了这个人是谁？选中名字问 AI。<br>
 它只看你读过的部分，回答附上原文出处，点一下就跳回去。
 
-[![Release](https://img.shields.io/github/v/release/yarizm/Yunchuang)](https://github.com/yarizm/Yunchuang/releases)
-[![License](https://img.shields.io/github/license/yarizm/Yunchuang)](LICENSE)
-[![Flutter](https://img.shields.io/badge/Flutter-3.x-02569B?logo=flutter)](https://flutter.dev/)
-[![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Windows-lightgrey)](https://github.com/yarizm/Yunchuang/releases)
+[![Release](https://img.shields.io/github/v/release/yarizm/Yunchuang?style=flat-square&labelColor=3B2A20&color=8B5A3C)](https://github.com/yarizm/Yunchuang/releases)
+[![License](https://img.shields.io/github/license/yarizm/Yunchuang?style=flat-square&labelColor=3B2A20&color=6E5C50)](LICENSE)
+[![Flutter](https://img.shields.io/badge/Flutter-3.x-8B5A3C?style=flat-square&labelColor=3B2A20&logo=flutter&logoColor=white)](https://flutter.dev/)
+[![Platform](https://img.shields.io/badge/platform-Android%20%7C%20Windows-6E5C50?style=flat-square&labelColor=3B2A20)](https://github.com/yarizm/Yunchuang/releases)
 
-[下载](https://github.com/yarizm/Yunchuang/releases/latest) · [功能一览](#功能一览) · [详细说明](FEATURES.md) · [开发](#开发)
-
-<img src="screenshots/demo-ask.gif" width="360" alt="在《红楼梦》第二十四回选中「贾芸」问 AI：它先在读过的部分里搜索，回答列出第十三回、第二十三回的出处，点出处跳回原文" />
+**[下载](https://github.com/yarizm/Yunchuang/releases/latest)** · **[演示](#演示)** · **[功能一览](#功能一览)** · **[详细说明](FEATURES.md)** · **[开发](#开发)**
 
 </div>
 
-## 为什么用芸窗
+---
 
-**防剧透是硬限制。** AI 只能检索你读过的部分。没读到的章节在本地就被拦下，不会发给模型，不是靠提示词叮嘱它「别剧透」。想放开，可以按书改成「访问前询问」或「允许全书」。
+## 演示
 
-**回答有出处。** AI 先在书里搜索、读原文，再回答。回答下面列出用到的章节和原文片段，点一下跳回原文。
-
-**书在你自己手里。** 书籍、笔记、阅读记录都存在本机，不配 AI 也是完整的离线阅读器。要用 AI 就填自己的 Key：OpenAI 兼容接口、Claude、Gemini、DeepSeek、通义千问、Kimi、智谱、Ollama 本地模型都能接。
+<table>
+  <tr>
+    <td align="center" width="50%">
+      <img src="screenshots/demo-ask.gif" width="280" alt="在《红楼梦》第二十四回问 AI「贾芸是谁？」：应用先在已读章节中搜索，流式给出回答并列出第十三回引用来源" /><br>
+      <sub><b>问书里的人</b>：先搜索已读章节，流式回答并附原文出处</sub>
+    </td>
+    <td align="center" width="50%">
+      <img src="screenshots/demo-spoiler.gif" width="280" alt="接着问贾芸后来怎么样：严格防剧透下，AI 查不到没读的章节，只说明原因" /><br>
+      <sub><b>严格防剧透</b>：追问后续情节时，未读章节不会发给模型</sub>
+    </td>
+  </tr>
+</table>
 
 <p align="center">
-  <img src="screenshots/demo-spoiler.gif" width="360" alt="接着问贾芸后来怎么样：严格防剧透下，AI 查不到没读的章节，只说明原因" />
+  <sub>截图和动图中的书籍为公有领域作品（《红楼梦》取自维基文库）；AI 回答来自本地模拟服务，仅用于展示界面，搜索、出处与防剧透拦截由应用实际执行。</sub>
 </p>
+
+## 为什么用芸窗
+
+| 防剧透是硬限制 | 回答有出处 | 书在你自己手里 |
+| :--- | :--- | :--- |
+| AI 只能检索你读过的部分。没读到的章节在本地就被拦下，不会发给模型，不是靠提示词叮嘱它「别剧透」。想放开，可以按书改成「访问前询问」或「允许全书」。 | AI 先在书里搜索、读原文，再回答。回答下面列出用到的章节和原文片段，点一下跳回原文。 | 书籍、笔记、阅读记录都存在本机，不配 AI 也是完整的离线阅读器。要用 AI 就填自己的 Key：OpenAI 兼容接口、Claude、Gemini、DeepSeek、通义千问、Kimi、智谱、Ollama 本地模型都能接。 |
 
 ## 下载
 
-[**前往 Releases 下载最新版**](https://github.com/yarizm/Yunchuang/releases/latest)
+前往 [**GitHub Releases**](https://github.com/yarizm/Yunchuang/releases/latest) 获取最新版安装包：
 
-| 平台      | 文件                                     | 要求                    |
-| ------- | -------------------------------------- | --------------------- |
+| 平台 | 文件名 | 系统要求 |
+| :--- | :--- | :--- |
 | Android | `yunchuang-<版本>-android-arm64-v8a.apk` | Android 7.0+，64 位 ARM |
-| Windows | `yunchuang-<版本>-windows-x64.zip`       | Windows 10+，解压即用      |
-
-截图和动图里的书都是公有领域作品，动图里的《红楼梦》取自维基文库。AI 回答来自本地模拟服务，只用来展示界面；搜索、出处、防剧透拦截都是应用实际执行的。
+| Windows | `yunchuang-<版本>-windows-x64.zip` | Windows 10+，解压即用 |
 
 ## 功能一览
 
-* **阅读**：EPUB / PDF / TXT；滚动或分页（仿真翻页）；字号、行距、边距、纸张颜色可以按书单独设置
-* **中文 TXT**：自动识别 GBK / UTF-16 等编码；按「第 X 章 / 回」分章，序章、尾声、番外也能认出来
-* **AI**：防剧透问答、划词解释与翻译、总结 / 提纲 / 续写本章；从书里生成人物，和书中角色对话；按服务商统计 Token 用量
-* **听书**：系统语音离线朗读，也可以接 OpenAI 兼容的语音服务；正在读的段落高亮，自动翻页，后台播放
-* **笔记**：划线、高亮、批注、标签；导入微信读书、Kindle 笔记；导出 Markdown / CSV
-* **查词**：StarDict 离线词典；生词本记下原文位置，随时跳回去
-* **搜索**：书名、笔记、全文一起搜，中文按子串匹配；选中文字可离线查前文（TXT / EPUB）
-* **统计与备份**：阅读时长、连续天数、年度热力图；一键 ZIP 备份，可以定时上传到 WebDAV
+| 模块 | 说明 |
+| :--- | :--- |
+| **阅读** | EPUB / PDF / TXT；滚动或分页（仿真翻页）；字号、行距、边距、纸张颜色可以按书单独设置 |
+| **中文 TXT** | 自动识别 GBK / UTF-16 等编码；按「第 X 章 / 回」分章，序章、尾声、番外也能认出来；支持重新分章并保留阅读位置与笔记 |
+| **AI** | 防剧透问答、划词解释与翻译、总结 / 提纲 / 续写本章；从书里生成人物，和书中角色对话；按服务商统计 Token 用量 |
+| **听书** | 系统语音离线朗读，也可以接 OpenAI 兼容的语音服务；正在读的段落高亮，自动翻页，后台播放 |
+| **笔记** | 划线、高亮、批注、标签；导入微信读书、Kindle 笔记；导出 Markdown / CSV |
+| **查词** | StarDict 离线词典；生词本记下原文位置，随时跳回去 |
+| **搜索** | 书名、笔记、全文一起搜，中文按子串匹配；选中文字可离线查前文（TXT / EPUB） |
+| **统计与备份** | 阅读时长、连续天数、年度热力图；一键 ZIP 备份，可以定时上传到 WebDAV |
 
-每一项的详细说明和截图见 [FEATURES.md](FEATURES.md)。
+每一项的详细说明和更多截图见 [FEATURES.md](FEATURES.md)。
 
-<p align="center">
-  <img src="screenshots/shelf.png" width="30%" alt="书架" />
-  <img src="screenshots/reader.png" width="30%" alt="阅读器" />
-  <img src="screenshots/notes.png" width="30%" alt="笔记" />
-</p>
+## 界面预览
+
+<table>
+  <tr>
+    <td align="center" width="33%">
+      <img src="screenshots/shelf.png" width="210" alt="书架" /><br>
+      <sub>书架</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="screenshots/reader.png" width="210" alt="阅读器" /><br>
+      <sub>阅读器</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="screenshots/reader-dark.png" width="210" alt="暗色纸张" /><br>
+      <sub>暗色纸张</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="screenshots/ai-answer.png" width="210" alt="AI 回答与引用来源" /><br>
+      <sub>AI 问答与出处</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="screenshots/notes.png" width="210" alt="笔记" /><br>
+      <sub>笔记</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="screenshots/stats.png" width="210" alt="阅读统计" /><br>
+      <sub>阅读统计</sub>
+    </td>
+  </tr>
+</table>
 
 ## 当前限制
 
-| 项目 | 限制                                          |
-| -- | ------------------------------------------- |
-| 平台 | 当前仅支持 Android 和 Windows                     |
-| 格式 | 暂不支持 MOBI / AZW3 / FB2                      |
+| 项目 | 限制 |
+| :--- | :--- |
+| 平台 | 当前仅支持 Android 和 Windows |
+| 格式 | 暂不支持 MOBI / AZW3 / FB2 |
 | 同步 | WebDAV 当前用于完整备份包上传 / 下载，恢复会整体覆盖本机数据，不进行多端合并 |
-| 排版 | 暂未实现中文标点挤压与禁则，正文默认左对齐                       |
-| 界面 | 目前只有中文界面                                    |
+| 排版 | 暂未实现中文标点挤压与禁则，正文默认左对齐 |
+| 界面 | 目前只有中文界面 |
 
 ## 开发
 
 ### 环境
 
-| 层    | 技术                      |
-| ---- | ----------------------- |
-| 框架   | Flutter 3.x（Dart ≥ 3.4） |
-| 状态管理 | Riverpod 2.x            |
-| 路由   | GoRouter                |
-| 数据库  | Drift + SQLite + FTS5   |
-| 测试   | flutter_test + mocktail |
-
-项目包含 100+ 个测试文件。
+| 层 | 技术 |
+| :--- | :--- |
+| 框架 | Flutter 3.x（Dart ≥ 3.4） |
+| 状态管理 | Riverpod 2.x |
+| 路由 | GoRouter |
+| 数据库 | Drift + SQLite + FTS5 |
+| 测试 | `flutter_test` + `mocktail`（130 个测试文件） |
 
 ### 本地运行
 
 ```bash
 flutter pub get
-flutter run -d android
+flutter run -d android   # Android
+flutter run -d windows   # Windows
 ```
 
-Windows：
+构建时不需要连 GitHub：SQLite 的预编译库和打过补丁的 `flutter_tts` 已放在 `third_party/`，原因和更新方法见 [third_party/README.md](third_party/README.md)。升级 `sqlite3` 包之后，运行 `.\tool\fetch_sqlite3.ps1` 更新预编译库；GitHub 连不上时，脚本会自动改用镜像下载。
 
-```bash
-flutter run -d windows
-```
-
-构建时不需要连 GitHub：SQLite 的预编译库和打过补丁的 flutter_tts 已放在 `third_party/`，原因和更新方法见 [third_party/README.md](third_party/README.md)。升级 sqlite3 包之后，运行 `.\tool\fetch_sqlite3.ps1` 更新预编译库；GitHub 连不上时，脚本会自动改用镜像下载。
-
-生成的 `*.g.dart` 已随仓库提交，因此克隆项目后不需要先运行 `build_runner`。
-
-修改以下目录中的 Drift 定义后，需要重新生成：
-
-```text
-lib/database/tables/
-lib/database/daos/
-```
-
-运行：
+生成的 `*.g.dart` 已随仓库提交，克隆后不需要先运行 `build_runner`。修改 `lib/database/tables/` 或 `lib/database/daos/` 中的 Drift 定义后，需要重新生成：
 
 ```bash
 dart run build_runner build
 ```
 
-### Android Release 签名
+<details>
+<summary><b>Android Release 签名</b></summary>
 
-复制：
+<br>
 
-```text
-android/key.properties.example
-```
-
-为：
-
-```text
-android/key.properties
-```
-
-填写 keystore 信息后执行：
+复制 `android/key.properties.example` 为 `android/key.properties`，填写 keystore 信息后执行：
 
 ```bash
 flutter build apk --release
 ```
 
-### 独立测试数据目录
+</details>
 
-可以通过环境变量：
+<details>
+<summary><b>独立测试数据目录</b></summary>
 
-```text
-YUNCHUANG_DATA_DIR
-```
+<br>
 
-指定独立的数据目录。
-
-数据库、书籍和封面都会写入该位置，适合：
-
-* 测试新版本
-* 调试
-* 自动化测试
-* 截图
-
-不会影响真实书库。
+通过环境变量 `YUNCHUANG_DATA_DIR` 指定独立的数据目录，数据库、书籍和封面都会写入该位置，适合测试新版本、调试、自动化测试和截图，不会影响真实书库。
 
 应用偏好不在这个目录里：Windows 上仍是 `%APPDATA%\YARIZM\芸窗\shared_preferences.json`，和正常安装共用一份。测试中改了阅读或朗读设置，正式使用时也会看到；需要完全隔离时，先备份这个文件，测完再放回去。
 
-## 项目结构
+</details>
+
+<details>
+<summary><b>项目结构</b></summary>
+
+<br>
 
 ```text
 lib/
@@ -175,8 +185,11 @@ lib/
 └── utils/                  # 断句、编码检测等工具
 ```
 
-> 芸香草能防蠹，古人常用来护书；「芸窗」亦是书斋的雅称。
+</details>
 
-## License
+---
 
-本项目基于 [MIT License](LICENSE) 开源。
+<p align="center">
+  <sub>芸香草能防蠹，古人常用来护书；「芸窗」亦是书斋的雅称。</sub><br>
+  <sub>本项目基于 <a href="LICENSE">MIT License</a> 开源。</sub>
+</p>
