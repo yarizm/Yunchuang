@@ -44,9 +44,10 @@ class ImmersiveReaderShell extends StatefulWidget {
 }
 
 class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
-  /// 顶部工具栏浮层覆盖正文的高度（不含系统状态栏）。
-  /// 展开态最高：8 + max(44, 两行标题 58.4) + 14 ≈ 80，取 84 留余量。
-  static const _topChromeHeight = 84.0;
+  /// 顶部工具栏浮层点击判定高度（不含系统状态栏）：
+  /// 展开态实底内容区 8 + 两行标题(~38.4) + 4 + 副标题(~16) + 10 ≈ 76.4，
+  /// 加下沿 16px 淡出带 ≈ 92.4；取 88 另叠加 _topChromeTapSlop 作为容差。
+  static const _topChromeHeight = 88.0;
 
   /// 点击判定在工具栏下方额外放宽的距离，避免贴边点击被当成正文点击。
   static const _topChromeTapSlop = 28.0;
@@ -404,80 +405,106 @@ class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
               right: 0,
               bottom: 0,
               child: IgnorePointer(
-                child: ValueListenableBuilder<double>(
-                  valueListenable: widget.controller.scrollPositionListenable,
-                  builder: (context, _, __) {
-                    final theme = Theme.of(context);
-                    final progress = widget.controller.bookProgress;
-                    final chapterCount = widget.controller.chapterCount;
-                    final currentChapter = chapterCount > 0
-                        ? widget.controller.currentChapterIndex + 1
-                        : 0;
+                // 工具栏可见时淡出页脚：工具栏已展示章节号与进度条，
+                // 两层实底叠在一起会削平底部圆角胶囊下沿。
+                child: AnimatedOpacity(
+                  key: const Key('reader-footer-opacity'),
+                  opacity: toolbarVisible ? 0 : 1,
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  child: ValueListenableBuilder<double>(
+                    valueListenable: widget.controller.scrollPositionListenable,
+                    builder: (context, _, __) {
+                      final theme = Theme.of(context);
+                      final progress = widget.controller.bookProgress;
+                      final chapterCount = widget.controller.chapterCount;
+                      final currentChapter = chapterCount > 0
+                          ? widget.controller.currentChapterIndex + 1
+                          : 0;
 
-                    // 滚动模式下正文会一直滚到屏幕底边，这行字没有底色就会
-                    // 压在最后一行正文上，两边都读不了。用一段渐变把它托
-                    // 住：上沿透明，下沿接近纸色，正文在它下面淡出。
-                    final surface = theme.colorScheme.surface;
-                    return DecoratedBox(
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            surface.withValues(alpha: 0),
-                            surface.withValues(alpha: 0.94),
-                          ],
-                          stops: const [0, 0.55],
-                        ),
-                      ),
-                      child: Column(
+                      // 滚动模式下正文会一直滚到屏幕底边，这行字没有实底就会
+                      // 压在最后一行正文上。上方用固定高度淡出带，下方文字、
+                      // 进度条与安全区整块铺不透明纸色，不随底部安全区漂移。
+                      final surface = theme.colorScheme.surface;
+                      return Column(
+                        key: const Key('reader-footer-bar'),
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          SafeArea(
-                            top: false,
-                            bottom: false,
-                            minimum: const EdgeInsets.symmetric(horizontal: 24),
-                            child: Padding(
-                              padding:
-                                  const EdgeInsets.only(top: 18, bottom: 6),
-                              child: Row(
-                                children: [
-                                  Text(
-                                    '第 $currentChapter / $chapterCount 章',
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                    ),
-                                  ),
-                                  const Spacer(),
-                                  Text(
-                                    '${(progress * 100).round()}%',
-                                    style: theme.textTheme.labelSmall?.copyWith(
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ],
+                          SizedBox(
+                            height: 18,
+                            width: double.infinity,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                gradient: LinearGradient(
+                                  begin: Alignment.topCenter,
+                                  end: Alignment.bottomCenter,
+                                  colors: [
+                                    surface.withValues(alpha: 0),
+                                    surface,
+                                  ],
+                                ),
                               ),
                             ),
                           ),
-                          Padding(
-                            padding:
-                                EdgeInsets.only(bottom: mediaPadding.bottom),
-                            child: LinearProgressIndicator(
-                              value: progress,
-                              minHeight: 2,
-                              backgroundColor: theme.colorScheme.onSurface
-                                  .withValues(alpha: 0.08),
-                              valueColor: AlwaysStoppedAnimation(
-                                theme.colorScheme.primary
-                                    .withValues(alpha: 0.7),
-                              ),
+                          ColoredBox(
+                            key: const Key('reader-footer-surface'),
+                            color: surface,
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                SafeArea(
+                                  top: false,
+                                  bottom: false,
+                                  minimum: const EdgeInsets.symmetric(
+                                      horizontal: 24),
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(
+                                        top: 6, bottom: 6),
+                                    child: Row(
+                                      children: [
+                                        Text(
+                                          '第 $currentChapter / $chapterCount 章',
+                                          style: theme.textTheme.labelSmall
+                                              ?.copyWith(
+                                            color: theme
+                                                .colorScheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                        const Spacer(),
+                                        Text(
+                                          '${(progress * 100).round()}%',
+                                          style: theme.textTheme.labelSmall
+                                              ?.copyWith(
+                                            color: theme
+                                                .colorScheme.onSurfaceVariant,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                                Padding(
+                                  padding: EdgeInsets.only(
+                                      bottom: mediaPadding.bottom),
+                                  child: LinearProgressIndicator(
+                                    value: progress,
+                                    minHeight: 2,
+                                    backgroundColor: theme.colorScheme.onSurface
+                                        .withValues(alpha: 0.08),
+                                    valueColor: AlwaysStoppedAnimation(
+                                      theme.colorScheme.primary
+                                          .withValues(alpha: 0.7),
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
                           ),
                         ],
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                 ),
               ),
             ),

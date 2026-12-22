@@ -60,7 +60,7 @@ class ReaderToolbar extends StatelessWidget {
           child: SafeArea(
             bottom: false,
             child: Padding(
-              padding: EdgeInsets.fromLTRB(10, 8, 10, isExpanded ? 14 : 10),
+              padding: EdgeInsets.fromLTRB(10, 8, 10, isExpanded ? 10 : 8),
               child: Row(
                 children: [
                   _IconSurface(
@@ -235,19 +235,32 @@ class _TopChrome extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final surface = Theme.of(context).colorScheme.surface;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          colors: [
-            surface.withValues(alpha: 0.98),
-            surface.withValues(alpha: 0.9),
-            surface.withValues(alpha: 0),
-          ],
+    return Column(
+      key: const Key('reader-top-chrome'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        ColoredBox(
+          key: const Key('reader-top-chrome-surface'),
+          color: surface,
+          child: child,
         ),
-      ),
-      child: child,
+        SizedBox(
+          height: 16,
+          width: double.infinity,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  surface,
+                  surface.withValues(alpha: 0),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
@@ -260,19 +273,32 @@ class _BottomChrome extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final surface = Theme.of(context).colorScheme.surface;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        gradient: LinearGradient(
-          begin: Alignment.bottomCenter,
-          end: Alignment.topCenter,
-          colors: [
-            surface.withValues(alpha: 0.98),
-            surface.withValues(alpha: 0.9),
-            surface.withValues(alpha: 0),
-          ],
+    return Column(
+      key: const Key('reader-bottom-chrome'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          height: 18,
+          width: double.infinity,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  surface.withValues(alpha: 0),
+                  surface,
+                ],
+              ),
+            ),
+          ),
         ),
-      ),
-      child: child,
+        ColoredBox(
+          key: const Key('reader-bottom-chrome-surface'),
+          color: surface,
+          child: child,
+        ),
+      ],
     );
   }
 }

@@ -406,6 +406,112 @@ void main() {
     expect(translationTaps, 1);
     expect(tester.takeException(), isNull);
   });
+
+  for (final scenario in const [
+    (
+      name: 'desktop expanded long title',
+      padding: EdgeInsets.zero,
+      expanded: true,
+    ),
+    (
+      name: 'mobile inset compact title',
+      padding: EdgeInsets.only(top: 44, bottom: 34),
+      expanded: false,
+    ),
+    (
+      name: 'mobile inset expanded long title',
+      padding: EdgeInsets.only(top: 44, bottom: 34),
+      expanded: true,
+    ),
+  ]) {
+    testWidgets('opaque chrome surfaces contain labels (${scenario.name})',
+        (tester) async {
+      final controller = ReaderController(bookId: 49)
+        ..chapterCount = 30
+        ..setCurrentChapterIndex(23)
+        ..setToolbarVisible(true)
+        ..setToolbarExpanded(scenario.expanded);
+      addTearDown(controller.dispose);
+      const longTitle = '第二十四回 醉金刚轻财尚义侠 痴女儿遗帕惹相思';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(
+              size: const Size(440, 940),
+              padding: scenario.padding,
+            ),
+            child: Scaffold(
+              body: ImmersiveReaderShell(
+                controller: controller,
+                toolbarBuilder: () => ReaderToolbar(
+                  chapterTitle: longTitle,
+                  currentChapter: 23,
+                  totalChapters: 30,
+                  isExpanded: scenario.expanded,
+                ),
+                readerBody: const SizedBox.expand(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final titleRect = tester.getRect(find.text(longTitle));
+      final subtitleRect = tester.getRect(find.text('第 24 章 / 共 30 章'));
+      expect(subtitleRect.top, greaterThanOrEqualTo(titleRect.bottom));
+
+      final topSurfaceFinder =
+          find.byKey(const Key('reader-top-chrome-surface'));
+      final topSurface = tester.widget<ColoredBox>(topSurfaceFinder);
+      expect(topSurface.color.a, 1.0);
+      final topSurfaceRect = tester.getRect(topSurfaceFinder);
+      expect(titleRect.top, greaterThanOrEqualTo(topSurfaceRect.top));
+      expect(subtitleRect.bottom, lessThanOrEqualTo(topSurfaceRect.bottom));
+
+      final bottomSurfaceFinder =
+          find.byKey(const Key('reader-bottom-chrome-surface'));
+      final bottomSurface = tester.widget<ColoredBox>(bottomSurfaceFinder);
+      expect(bottomSurface.color.a, 1.0);
+      final bottomSurfaceRect = tester.getRect(bottomSurfaceFinder);
+      final settingsRect = tester.getRect(find.text('设置'));
+      expect(settingsRect.top, greaterThanOrEqualTo(bottomSurfaceRect.top));
+      expect(settingsRect.bottom, lessThanOrEqualTo(bottomSurfaceRect.bottom));
+
+      final footerOpacityFinder =
+          find.byKey(const Key('reader-footer-opacity'));
+      expect(
+        tester.widget<AnimatedOpacity>(footerOpacityFinder).opacity,
+        0.0,
+      );
+
+      // 收起工具栏后页脚显示，且实底容器完整包含文字与进度条。
+      controller.setToolbarVisible(false);
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<AnimatedOpacity>(footerOpacityFinder).opacity,
+        1.0,
+      );
+
+      final footerSurfaceFinder =
+          find.byKey(const Key('reader-footer-surface'));
+      final footerSurface = tester.widget<ColoredBox>(footerSurfaceFinder);
+      expect(footerSurface.color.a, 1.0);
+      final footerSurfaceRect = tester.getRect(footerSurfaceFinder);
+      final footerLabelRect = tester.getRect(find.text('第 24 / 30 章'));
+      expect(footerLabelRect.top, greaterThanOrEqualTo(footerSurfaceRect.top));
+      expect(
+          footerLabelRect.bottom, lessThanOrEqualTo(footerSurfaceRect.bottom));
+      final progressRect = tester.getRect(
+        find.descendant(
+          of: footerSurfaceFinder,
+          matching: find.byType(LinearProgressIndicator),
+        ),
+      );
+      expect(progressRect.bottom, lessThanOrEqualTo(footerSurfaceRect.bottom));
+    });
+  }
 }
 
 class _FakeBrightnessController implements ReaderBrightnessController {
