@@ -57,6 +57,7 @@ class PagedReader extends FormatReader {
   final String? htmlContent;
   final ValueChanged<HtmlTextLink>? onLinkTap;
   final ValueChanged<String>? onImageTap;
+  final PagedReaderController? controller;
 
   const PagedReader({
     super.key,
@@ -95,6 +96,7 @@ class PagedReader extends FormatReader {
     this.htmlContent,
     this.onLinkTap,
     this.onImageTap,
+    this.controller,
   });
 
   @override
@@ -105,6 +107,26 @@ class PagedReader extends FormatReader {
 
   @override
   State<PagedReader> createState() => _PagedReaderState();
+}
+
+/// 分页阅读器外部翻页控制器，供沉浸式点击热区在不依赖 GlobalKey 的情况下
+/// 触发上一页/下一页（避免换章动画期间同时挂载两份 PagedReader 引发键冲突）。
+class PagedReaderController {
+  void Function(int step)? _turnPage;
+
+  void turnNextPage() => _turnPage?.call(1);
+
+  void turnPreviousPage() => _turnPage?.call(-1);
+
+  void _attach(void Function(int step) handler) {
+    _turnPage = handler;
+  }
+
+  void _detach(void Function(int step) handler) {
+    if (identical(_turnPage, handler)) {
+      _turnPage = null;
+    }
+  }
 }
 
 class _PagedReaderState extends State<PagedReader> {
@@ -183,6 +205,7 @@ class _PagedReaderState extends State<PagedReader> {
   void initState() {
     super.initState();
     _pageController = PageController();
+    widget.controller?._attach(_turnPageBy);
     _rebuildRichSpans();
     syncAnnotationRecognizers(
       _annotationRecognizers,
@@ -621,6 +644,10 @@ class _PagedReaderState extends State<PagedReader> {
   @override
   void didUpdateWidget(PagedReader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.controller != widget.controller) {
+      oldWidget.controller?._detach(_turnPageBy);
+      widget.controller?._attach(_turnPageBy);
+    }
     final richChanged = oldWidget.htmlContent != widget.htmlContent ||
         oldWidget.content != widget.content ||
         oldWidget.fontSize != widget.fontSize ||
@@ -678,6 +705,7 @@ class _PagedReaderState extends State<PagedReader> {
 
   @override
   void dispose() {
+    widget.controller?._detach(_turnPageBy);
     _cancelChapterBoundaryRequest();
     disposeAnnotationRecognizers(_annotationRecognizers);
     for (final recognizer in _linkRecognizers) {

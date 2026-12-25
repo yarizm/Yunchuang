@@ -21,6 +21,9 @@ class ImmersiveReaderShell extends StatefulWidget {
   final int lineFocusLineCount;
   final double lineFocusLineHeight;
   final double lineFocusDimAmount;
+  final VoidCallback? onTapLeftZone;
+  final VoidCallback? onTapRightZone;
+  final double tapZoneFraction;
 
   const ImmersiveReaderShell({
     super.key,
@@ -37,6 +40,9 @@ class ImmersiveReaderShell extends StatefulWidget {
     this.lineFocusLineCount = 3,
     this.lineFocusLineHeight = 32,
     this.lineFocusDimAmount = 0.35,
+    this.onTapLeftZone,
+    this.onTapRightZone,
+    this.tapZoneFraction = 0.28,
   });
 
   @override
@@ -145,7 +151,30 @@ class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
       if (widget.controller.toolbarVisible) {
         _hideToolbar();
       } else {
-        _showToolbar();
+        final renderObject = context.findRenderObject();
+        final width = renderObject is RenderBox && renderObject.hasSize
+            ? renderObject.size.width
+            : 0.0;
+        final zoneFraction = widget.tapZoneFraction.clamp(0.1, 0.45);
+        if (width > 0 &&
+            widget.onTapLeftZone != null &&
+            end.dx < width * zoneFraction) {
+          scheduleMicrotask(() {
+            if (mounted && !widget.controller.toolbarVisible) {
+              widget.onTapLeftZone?.call();
+            }
+          });
+        } else if (width > 0 &&
+            widget.onTapRightZone != null &&
+            end.dx > width * (1 - zoneFraction)) {
+          scheduleMicrotask(() {
+            if (mounted && !widget.controller.toolbarVisible) {
+              widget.onTapRightZone?.call();
+            }
+          });
+        } else {
+          _showToolbar();
+        }
       }
     }
   }

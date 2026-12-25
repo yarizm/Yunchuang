@@ -33,6 +33,7 @@ class ReadingPreferences {
   final String textAlignment;
   final int paragraphIndent;
   final String pageTurnEffect;
+  final bool tapToTurnPage;
   final double topContentPadding;
   final String appBackgroundStyle;
   final String? customBackgroundPath;
@@ -65,6 +66,7 @@ class ReadingPreferences {
     this.textAlignment = ReadingDefaults.textAlignment,
     this.paragraphIndent = ReadingDefaults.paragraphIndent,
     this.pageTurnEffect = ReadingDefaults.pageTurnEffect,
+    this.tapToTurnPage = ReadingDefaults.tapToTurnPage,
     this.topContentPadding = ReadingDefaults.topContentPadding,
     this.appBackgroundStyle = ReadingDefaults.appBackgroundStyle,
     this.customBackgroundPath = ReadingDefaults.customBackgroundPath,
@@ -99,6 +101,7 @@ class ReadingPreferences {
     String? textAlignment,
     int? paragraphIndent,
     String? pageTurnEffect,
+    bool? tapToTurnPage,
     double? topContentPadding,
     String? appBackgroundStyle,
     String? customBackgroundPath,
@@ -133,6 +136,7 @@ class ReadingPreferences {
       textAlignment: textAlignment ?? this.textAlignment,
       paragraphIndent: paragraphIndent ?? this.paragraphIndent,
       pageTurnEffect: pageTurnEffect ?? this.pageTurnEffect,
+      tapToTurnPage: tapToTurnPage ?? this.tapToTurnPage,
       topContentPadding: topContentPadding ?? this.topContentPadding,
       appBackgroundStyle: appBackgroundStyle ?? this.appBackgroundStyle,
       customBackgroundPath: clearCustomBackgroundPath
@@ -188,6 +192,7 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
   static const _kTextAlignment = 'textAlignment';
   static const _kParagraphIndent = 'paragraphIndent';
   static const _kPageTurnEffect = 'pageTurnEffect';
+  static const _kTapToTurnPage = 'tapToTurnPage';
   static const _kTopContentPadding = 'topContentPadding';
   static const _kAppBackgroundStyle = 'appBackgroundStyle';
   static const _kCustomBackgroundPath = 'customBackgroundPath';
@@ -241,6 +246,8 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
           prefs.getInt(_kParagraphIndent) ?? ReadingDefaults.paragraphIndent,
       pageTurnEffect:
           prefs.getString(_kPageTurnEffect) ?? ReadingDefaults.pageTurnEffect,
+      tapToTurnPage:
+          prefs.getBool(_kTapToTurnPage) ?? ReadingDefaults.tapToTurnPage,
       topContentPadding: prefs.getDouble(_kTopContentPadding) ??
           ReadingDefaults.topContentPadding,
       appBackgroundStyle: AppBackgroundStyle.fromStorage(
@@ -394,6 +401,11 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
   void updatePageTurnEffect(String value) {
     state = state.copyWith(pageTurnEffect: value);
     ref.read(sharedPreferencesProvider).setString(_kPageTurnEffect, value);
+  }
+
+  void updateTapToTurnPage(bool value) {
+    state = state.copyWith(tapToTurnPage: value);
+    ref.read(sharedPreferencesProvider).setBool(_kTapToTurnPage, value);
   }
 
   void updateTopContentPadding(double value) {

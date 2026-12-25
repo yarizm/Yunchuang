@@ -15,6 +15,7 @@ import '../../providers/book_reading_settings_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/note_provider.dart';
 import '../../providers/preferences_provider.dart';
+import '../../providers/search_provider.dart';
 import '../../providers/translation_provider.dart';
 import '../../models/reading_defaults.dart';
 import '../../utils/app_orientation.dart';
@@ -53,6 +54,7 @@ import 'reader_highlights.dart';
 import 'reader_navigation_history.dart';
 import 'reader_overlays.dart';
 import 'reader_scroll_controller.dart';
+import 'reader_search_sheet.dart';
 import 'reader_toc_sheet.dart';
 import 'reader_tts_coordinator.dart';
 import 'txt_reader.dart';
@@ -86,6 +88,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   final GlobalKey _nextChapterButtonKey = GlobalKey();
 
   final GlobalKey<PdfReaderState> _pdfReaderKey = GlobalKey();
+  final PagedReaderController _pagedReaderController = PagedReaderController();
+  bool _suppressTapTurnOnce = false;
   final Map<int, ReaderScrollController> _scrollControllers = {};
   Timer? _scrollDebounce;
   int _todaySecondsBuffer = 0;
@@ -684,6 +688,25 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     await ReaderOverlays.showImagePreview(context, bytes: bytes);
   }
 
+  void _markInlineTapHandled() {
+    _suppressTapTurnOnce = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _suppressTapTurnOnce = false;
+    });
+  }
+
+  void _handleTapTurnPage(int step) {
+    if (_suppressTapTurnOnce) {
+      _suppressTapTurnOnce = false;
+      return;
+    }
+    if (step < 0) {
+      _pagedReaderController.turnPreviousPage();
+    } else {
+      _pagedReaderController.turnNextPage();
+    }
+  }
+
   void _showReaderMessage(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
@@ -1098,15 +1121,69 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   }
 
   void _showToc() {
+    final noteDao = ref.read(noteDaoProvider);
+    final noteService = ref.read(noteServiceProvider);
     ReaderTocSheet.show(
       context,
       chapters: _chapters,
       controller: _controller,
-      noteDao: ref.read(noteDaoProvider),
+      noteDao: noteDao,
       onChapterSelected: _goToChapterFromNavigation,
       onBookmarkSelected: (idx, pos) =>
           _goToChapterFromNavigation(idx, position: pos),
+      onBookmarkDeleted: (noteId) async {
+        await noteDao.deleteNote(noteId);
+        if (!mounted) return;
+        _invalidateNoteProviders();
+        await _refreshBookmarkState();
+      },
+      loadNotes: () async {
+        final notes = await noteDao.getNotesForBook(widget.bookId);
+        return notes.where((note) => note.type != 'bookmark').toList();
+      },
+      onNoteSelected: (note) {
+        final locator = ReaderLocator(
+          bookId: widget.bookId,
+          chapterId: note.chapterId,
+          format: _book?.format,
+          pageNumber: note.pageNumber,
+          textOffsetStart: note.positionStart,
+          textOffsetEnd: note.positionEnd,
+          selectedText: note.selectedText,
+        );
+        _controller.setToolbarVisible(false);
+        unawaited(_applyLocator(locator, recordHistory: true));
+      },
+      onNoteDeleted: (note) async {
+        await noteService.deleteNote(note.id);
+        if (!mounted) return;
+        _invalidateNoteProviders();
+      },
     );
+  }
+
+  Future<void> _showInBookSearch() async {
+    final book = _book;
+    if (book == null || _chapters.isEmpty) return;
+    final spoilerLevel =
+        ref.read(spoilerProtectionProvider).levelFor(widget.bookId);
+    final locator = await ReaderSearchSheet.show(
+      context,
+      bookId: widget.bookId,
+      bookFormat: book.format,
+      chapters: _chapters,
+      currentChapterIndex: _controller.currentChapterIndex,
+      initialReadOnly: spoilerLevel != SpoilerProtectionLevel.fullBook,
+      onSearch: (query, {maxSortOrder}) =>
+          ref.read(searchServiceProvider).searchInBook(
+                widget.bookId,
+                query,
+                maxSortOrder: maxSortOrder,
+              ),
+    );
+    if (!mounted || locator == null) return;
+    _controller.setToolbarVisible(false);
+    await _applyLocator(locator, recordHistory: true);
   }
 
   void _invalidateNoteProviders() {
@@ -1410,6 +1487,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           lineFocusLineCount: preferences.lineFocusLineCount,
           lineFocusLineHeight: preferences.fontSize * preferences.lineHeight,
           lineFocusDimAmount: preferences.lineFocusDimAmount,
+          tapToTurnPage: preferences.tapToTurnPage,
         ),
       ),
     );
@@ -1434,6 +1512,16 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           lineFocusLineCount: overlayPreferences.lineFocusLineCount,
           lineFocusLineHeight: overlayPreferences.lineFocusLineHeight,
           lineFocusDimAmount: overlayPreferences.lineFocusDimAmount,
+          onTapLeftZone: readerState.readingMode == ReadingMode.page &&
+                  _book?.format != 'pdf' &&
+                  overlayPreferences.tapToTurnPage
+              ? () => _handleTapTurnPage(-1)
+              : null,
+          onTapRightZone: readerState.readingMode == ReadingMode.page &&
+                  _book?.format != 'pdf' &&
+                  overlayPreferences.tapToTurnPage
+              ? () => _handleTapTurnPage(1)
+              : null,
           onBrightnessChanged: (value) {
             ref
                 .read(preferencesProvider.notifier)
@@ -1450,6 +1538,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             onToggleExpanded: _controller.toggleToolbarExpanded,
             onHide: () => _controller.setToolbarVisible(false),
             onToc: _showToc,
+            onSearch: () => unawaited(_showInBookSearch()),
             isBookmarked: _isBookmarked,
             onBookmark: _toggleBookmark,
             onAi: () => _showAiPanel(null),
@@ -1624,6 +1713,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     if (readingMode == ReadingMode.page) {
       return PagedReader(
         key: ValueKey('${chapter.id}_$readingMode'),
+        controller: _pagedReaderController,
         content: readableContent,
         htmlContent: isEpub ? content : null,
         chapterTitle: chapter.title,
@@ -1662,10 +1752,21 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         locatorHighlightEnd: _locatorHighlightEnd,
         ttsHighlight: ttsHighlight,
         annotations: chapterAnnotations,
-        onAnnotationTap: (id) => unawaited(_handleAnnotationTap(id)),
-        onLinkTap: isEpub ? (link) => unawaited(_handleEpubLink(link)) : null,
+        onAnnotationTap: (id) {
+          _markInlineTapHandled();
+          unawaited(_handleAnnotationTap(id));
+        },
+        onLinkTap: isEpub
+            ? (link) {
+                _markInlineTapHandled();
+                unawaited(_handleEpubLink(link));
+              }
+            : null,
         onImageTap: isEpub
-            ? (src) => unawaited(_previewEpubImage(chapterIndex, src))
+            ? (src) {
+                _markInlineTapHandled();
+                unawaited(_previewEpubImage(chapterIndex, src));
+              }
             : null,
       );
     }

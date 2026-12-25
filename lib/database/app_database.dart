@@ -655,12 +655,31 @@ class AppDatabase extends _$AppDatabase {
     return results.map(_mapNote).toList();
   }
 
-  /// Search chapter contents by full-text keyword. Returns up to 50 matches
+  /// Search chapter contents by full-text keyword. Returns up to [limit] matches
   /// with a snippet for preview. PDF chapters (empty content) are not indexed.
+  ///
+  /// 指定 [bookId] 时仅检索单本书并按阅读顺序（`c.sort_order`）返回；
+  /// 指定 [maxSortOrder] 时将范围限制在已读章节内（防剧透）。
   Future<List<ChapterSearchResult>> searchChapters(
     String query, {
     int limit = 50,
+    int? bookId,
+    int? maxSortOrder,
   }) async {
+    final whereClauses = <String>['chapters_fts MATCH ?'];
+    final variables = <Variable>[Variable.withString(query)];
+    if (bookId != null) {
+      whereClauses.add('c.book_id = ?');
+      variables.add(Variable.withInt(bookId));
+    }
+    if (maxSortOrder != null) {
+      whereClauses.add('c.sort_order <= ?');
+      variables.add(Variable.withInt(maxSortOrder));
+    }
+    variables.add(Variable.withInt(limit));
+    final orderBy =
+        bookId != null ? 'c.sort_order' : 'bm25(chapters_fts), c.sort_order';
+
     final results = await customSelect(
       'SELECT c.id AS chapter_id, c.title AS chapter_title, c.book_id AS book_id, '
       'b.title AS book_title, '
@@ -668,13 +687,10 @@ class AppDatabase extends _$AppDatabase {
       'FROM chapters_fts fts '
       'JOIN chapters c ON fts.rowid = c.id '
       'JOIN books b ON c.book_id = b.id '
-      'WHERE chapters_fts MATCH ? '
-      'ORDER BY bm25(chapters_fts), c.sort_order '
+      'WHERE ${whereClauses.join(' AND ')} '
+      'ORDER BY $orderBy '
       'LIMIT ?',
-      variables: [
-        Variable.withString(query),
-        Variable.withInt(limit),
-      ],
+      variables: variables,
       readsFrom: {chapters, books},
     ).get();
     return results.map(_mapChapterResult).toList();
@@ -805,9 +821,13 @@ class AppDatabase extends _$AppDatabase {
   ///
   /// Ranks by occurrence count of the first term and cuts the preview snippet
   /// in SQL, so full chapter bodies never cross into Dart.
+  /// 指定 [bookId] 时仅检索单本书并按阅读顺序（`c.sort_order`）返回；
+  /// 指定 [maxSortOrder] 时将范围限制在已读章节内（防剧透）。
   Future<List<ChapterSearchResult>> searchChaptersLike(
     List<String> terms, {
     int limit = 50,
+    int? bookId,
+    int? maxSortOrder,
   }) async {
     if (terms.isEmpty) return const [];
     const columns = ['c.content'];
@@ -826,10 +846,14 @@ class AppDatabase extends _$AppDatabase {
     // 行的超集，最终判定仍交给下面的子串校验，所以分词器的边界行为不影响
     // 结果正确性。两字及以下查询绕过 trigram，但凭借 instr() 避免 LIKE 开销。
     final probe = _trigramProbe(terms);
+    final bookFilter = bookId == null ? '' : 'AND c.book_id = ? ';
+    final sortFilter = maxSortOrder == null ? '' : 'AND c.sort_order <= ? ';
     final trigramFilter = probe == null
         ? ''
         : 'AND c.id IN (SELECT rowid FROM chapters_trigram '
             'WHERE chapters_trigram MATCH ?) ';
+    final orderBy =
+        bookId != null ? 'c.sort_order' : 'hit_count DESC, c.sort_order';
     final results = await customSelect(
       'SELECT c.id AS chapter_id, c.title AS chapter_title, '
       'c.book_id AS book_id, b.title AS book_title, '
@@ -840,14 +864,18 @@ class AppDatabase extends _$AppDatabase {
       'AS hit_count '
       'FROM chapters c JOIN books b ON c.book_id = b.id '
       "WHERE c.content IS NOT NULL AND c.content <> '' "
+      '$bookFilter'
+      '$sortFilter'
       '$trigramFilter'
       'AND ${_substringClause(columns, terms.length, fold: fold)} '
-      'ORDER BY hit_count DESC, c.sort_order '
+      'ORDER BY $orderBy '
       'LIMIT ?',
       variables: [
         Variable.withString(anchor),
         Variable.withString(anchor),
         Variable.withString(anchor),
+        if (bookId != null) Variable.withInt(bookId),
+        if (maxSortOrder != null) Variable.withInt(maxSortOrder),
         if (probe != null)
           Variable.withString('"${probe.replaceAll('"', '""')}"'),
         ..._substringVariables(terms, columns.length, fold: fold),

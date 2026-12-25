@@ -44,6 +44,9 @@ class ReadingDefaults {
   static const bool readerLandscape = false;
   static const String pageTurnEffect = 'curl';
 
+  /// 翻页模式下点击屏幕左/右热区翻页，中间区域呼出/收起工具栏。
+  static const bool tapToTurnPage = true;
+
   /// -1 表示跟随系统亮度，不接管窗口亮度。
   static const double readingBrightness = -1;
   static const bool brightnessGestureEnabled = false;

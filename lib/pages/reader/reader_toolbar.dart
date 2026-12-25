@@ -10,6 +10,7 @@ class ReaderToolbar extends StatelessWidget {
   final VoidCallback? onNext;
   final VoidCallback? onTts;
   final VoidCallback? onToc;
+  final VoidCallback? onSearch;
   final VoidCallback? onAi;
   final VoidCallback? onTranslation;
   final VoidCallback? onSettings;
@@ -34,6 +35,7 @@ class ReaderToolbar extends StatelessWidget {
     this.onNext,
     this.onTts,
     this.onToc,
+    this.onSearch,
     this.onAi,
     this.onTranslation,
     this.onSettings,
@@ -95,7 +97,16 @@ class ReaderToolbar extends StatelessWidget {
                       ],
                     ),
                   ),
-                  const SizedBox(width: 12),
+                  const SizedBox(width: 8),
+                  if (onSearch != null) ...[
+                    _IconSurface(
+                      key: const Key('reader-search-button'),
+                      tooltip: '书内搜索',
+                      icon: Icons.search_rounded,
+                      onPressed: onSearch,
+                    ),
+                    const SizedBox(width: 8),
+                  ],
                   _IconSurface(
                     tooltip: isBookmarked ? '移除书签' : '添加书签',
                     icon: isBookmarked ? Icons.bookmark : Icons.bookmark_border,
@@ -309,6 +320,7 @@ class _IconSurface extends StatelessWidget {
   final VoidCallback? onPressed;
 
   const _IconSurface({
+    super.key,
     required this.tooltip,
     required this.icon,
     this.onPressed,

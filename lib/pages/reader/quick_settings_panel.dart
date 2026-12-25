@@ -109,6 +109,7 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
   late String _textAlignment;
   late int _paragraphIndent;
   late String _pageTurnEffect;
+  late bool _tapToTurnPage;
   String? _fontFamily;
   late bool _usesBookSettings;
   bool _scopeChanging = false;
@@ -140,6 +141,7 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
     _textAlignment = widget.prefs.textAlignment;
     _paragraphIndent = widget.prefs.paragraphIndent;
     _pageTurnEffect = widget.prefs.pageTurnEffect;
+    _tapToTurnPage = widget.globalPreferences.tapToTurnPage;
     _fontFamily = widget.prefs.fontFamily;
     _usesBookSettings = widget.usesBookSettings;
   }
@@ -709,6 +711,23 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
                         ),
                       ],
                     ),
+                    if (!widget.isPdf) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Text('点击左右翻页', style: theme.textTheme.titleSmall),
+                          const Spacer(),
+                          Switch(
+                            key: const Key('quick-settings-tap-to-turn-page'),
+                            value: _tapToTurnPage,
+                            onChanged: (value) {
+                              setState(() => _tapToTurnPage = value);
+                              widget.notifier.updateTapToTurnPage(value);
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
                     if (supportsReaderLandscape) ...[
                       const SizedBox(height: 8),
                       Row(
@@ -911,6 +930,7 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
     _pdfContrast = preferences.pdfContrast;
     _pdfPageLayout = preferences.pdfPageLayout;
     _pageTurnEffect = preferences.pageTurnEffect;
+    _tapToTurnPage = preferences.tapToTurnPage;
     _fontFamily = preferences.fontFamily;
   }
 

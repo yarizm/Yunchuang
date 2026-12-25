@@ -48,6 +48,24 @@ class SearchService {
     return groups.expand((group) => group).toList();
   }
 
+  /// 在单本书籍内检索正文，支持通过 [maxSortOrder] 限制在已读章节内（防剧透）。
+  Future<List<SearchResult>> searchInBook(
+    int bookId,
+    String query, {
+    int? maxSortOrder,
+    int limit = 80,
+  }) async {
+    if (query.trim().isEmpty) return const [];
+    final plan = SearchPlan.forQuery(query);
+    if (plan.isEmpty) return const [];
+    return _searchChapters(
+      plan,
+      bookId: bookId,
+      maxSortOrder: maxSortOrder,
+      limit: limit,
+    );
+  }
+
   Future<List<SearchResult>> _searchBooks(SearchPlan plan) async {
     try {
       final books = plan.substring
@@ -99,12 +117,27 @@ class SearchService {
     }
   }
 
-  Future<List<SearchResult>> _searchChapters(SearchPlan plan) async {
+  Future<List<SearchResult>> _searchChapters(
+    SearchPlan plan, {
+    int? bookId,
+    int? maxSortOrder,
+    int limit = 50,
+  }) async {
     final rawQuery = plan.rawQuery;
     try {
       final chapters = plan.substring
-          ? await _db.searchChaptersLike(plan.terms)
-          : await _db.searchChapters(plan.ftsQuery);
+          ? await _db.searchChaptersLike(
+              plan.terms,
+              limit: limit,
+              bookId: bookId,
+              maxSortOrder: maxSortOrder,
+            )
+          : await _db.searchChapters(
+              plan.ftsQuery,
+              limit: limit,
+              bookId: bookId,
+              maxSortOrder: maxSortOrder,
+            );
       return chapters
           .map((c) => SearchResult(
                 type: 'chapter',

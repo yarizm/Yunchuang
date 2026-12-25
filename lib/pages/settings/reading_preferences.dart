@@ -254,6 +254,32 @@ class ReadingPreferencesPage extends ConsumerWidget {
           ),
           GlassContainer.stable(
             padding: const EdgeInsets.all(20),
+            margin: const EdgeInsets.only(bottom: 16),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text('点击左右翻页', style: theme.textTheme.titleSmall),
+                      const SizedBox(height: 4),
+                      Text(
+                        '翻页模式下点左侧上一页、点右侧下一页，点中间呼出工具栏',
+                        style: theme.textTheme.bodySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                Switch(
+                  key: const Key('reading-prefs-tap-to-turn-page'),
+                  value: prefs.tapToTurnPage,
+                  onChanged: (v) => notifier.updateTapToTurnPage(v),
+                ),
+              ],
+            ),
+          ),
+          GlassContainer.stable(
+            padding: const EdgeInsets.all(20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
