@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:developer' as developer;
-import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -46,6 +45,7 @@ import 'chapter_transition.dart';
 import 'epub_reader.dart';
 import 'paged_reader.dart';
 import 'pdf_reader.dart';
+import 'reader_chapter_store.dart';
 import 'reader_controller.dart';
 import 'read_passage_sheet.dart';
 import 'reader_data_loader.dart';
@@ -54,6 +54,7 @@ import 'reader_navigation_history.dart';
 import 'reader_overlays.dart';
 import 'reader_scroll_controller.dart';
 import 'reader_toc_sheet.dart';
+import 'reader_tts_coordinator.dart';
 import 'txt_reader.dart';
 
 class ReaderPage extends ConsumerStatefulWidget {
@@ -76,19 +77,9 @@ class ReaderPage extends ConsumerStatefulWidget {
 
 class _ReaderPageState extends ConsumerState<ReaderPage>
     with WidgetsBindingObserver {
-  Book? _book;
-  List<Chapter> _chapters = [];
-  List<String> _chapterContents = [];
   bool _loading = true;
   String? _error;
   bool _isBookmarked = false;
-  final Set<int> _loadedPdfTextPages = {};
-
-  /// 已确认没有正文的章节（数据库里存的是空串，不是「还没读出来」）。
-  ///
-  /// 正文为空不能一律当成加载中：作者把两个章节标题连着写、中间漏了正文，
-  /// 或者卷首目录只剩标题时，那一章会永远停在转圈上。见 `_preloadAdjacentChapters`。
-  final Set<int> _emptyChapterIndexes = {};
   bool _exitInProgress = false;
   bool _allowPop = false;
   int _chapterTransitionDirection = 1;
@@ -96,10 +87,6 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
   final GlobalKey<PdfReaderState> _pdfReaderKey = GlobalKey();
   final Map<int, ReaderScrollController> _scrollControllers = {};
-
-  /// 翻页模式下当前章各页的起点，听书从屏幕正中开始读时用。
-  List<int> _pageStarts = const [];
-  int _pageStartsChapter = -1;
   Timer? _scrollDebounce;
   int _todaySecondsBuffer = 0;
   Timer? _todaySecondsFlush;
@@ -107,24 +94,18 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   int? _locatorHighlightStart;
   int? _locatorHighlightEnd;
   final ReaderNavigationHistory _navigationHistory = ReaderNavigationHistory();
-  bool _ttsChapterTransitionInProgress = false;
-  int _ttsChapterTransitionRevision = 0;
-  Future<void>? _bookTtsSettingsLoad;
-  TTSSleepTimerOption _bookSleepTimerOption = TTSSleepTimerOption.off;
-  Timer? _ttsCheckpointTimer;
-  bool _ttsCheckpointPromptShown = false;
-  Future<List<String?>>? _epubChapterFileNames;
-  final Map<String, Future<Uint8List?>> _epubImageCache = {};
   late final ReaderController _readerController;
   late final ProgressDao _progressDao;
-  late final TtsMediaSession? _ttsMediaSession;
-  late final TtsPlaybackCheckpointStore _ttsCheckpointStore;
-  late final TTSService _ttsService;
+  late final ReaderChapterStore _chapterStore;
+  late final ReaderTtsCoordinator _ttsCoordinator;
 
   /// 全局的方向设置，退出阅读器时交还用。
   String _appOrientation = ReadingDefaults.preferredOrientation;
 
   ReaderController get _controller => _readerController;
+  Book? get _book => _chapterStore.book;
+  List<Chapter> get _chapters => _chapterStore.chapters;
+  List<String> get _chapterContents => _chapterStore.chapterContents;
 
   ReaderLocator? get _initialLocator {
     if (widget.initialLocator != null) return widget.initialLocator;
@@ -144,16 +125,40 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     super.initState();
     _readerController = ref.read(readerControllerProvider(widget.bookId));
     _progressDao = ref.read(progressDaoProvider);
-    _ttsService = ref.read(ttsServiceProvider);
-    _ttsCheckpointStore = ref.read(ttsPlaybackCheckpointStoreProvider);
-    _ttsService.addListener(_handleTtsCheckpointStateChanged);
-    _ttsMediaSession = ref.read(ttsMediaSessionProvider)
-      ?..attach(
-        tts: _ttsService,
-        onPreviousChapter: _playPreviousTtsChapter,
-        onNextChapter: _playNextTtsChapter,
-        onStartPlayback: _startTtsFromReadingPosition,
-      );
+    _chapterStore = ReaderChapterStore(
+      bookId: widget.bookId,
+      bookDao: ref.read(bookDaoProvider),
+      dataLoader: ref.read(readerDataLoaderProvider),
+    );
+    _ttsCoordinator = ReaderTtsCoordinator(
+      bookId: widget.bookId,
+      controller: _readerController,
+      chapterStore: _chapterStore,
+      ttsService: ref.read(ttsServiceProvider),
+      mediaSession: ref.read(ttsMediaSessionProvider),
+      checkpointStore: ref.read(ttsPlaybackCheckpointStoreProvider),
+      bookTtsSettingsDao: ref.read(bookTtsSettingsDaoProvider),
+      sharedPreferences: ref.read(sharedPreferencesProvider),
+      isMounted: () => mounted,
+      onSaveProgress: _saveProgress,
+      onSwitchToChapter: _switchChapterForTts,
+      onPdfJumpToPage: (index) => _pdfReaderKey.currentState?.goToPage(index),
+      onRestoreChapterPosition: (chapterIndex, position) =>
+          _restoreChapterPosition(chapterIndex, position),
+      onContentUpdated: () {
+        if (mounted) setState(() {});
+      },
+      onRevealScrollHighlight: (chapterIndex, start, end) =>
+          _scrollControllers[chapterIndex]?.reveal(start, end),
+      getScrollMetrics: (chapterIndex) {
+        final sc = _scrollControllers[chapterIndex];
+        if (sc == null) return null;
+        return (isAtTop: sc.isAtTop, centerCharOffset: sc.centerCharOffset);
+      },
+      onMessage: _showTtsMessage,
+      onConfirmResumeCheckpoint: _confirmResumeTtsCheckpoint,
+      onShowTtsPanel: _showTtsPanel,
+    )..attach();
     WidgetsBinding.instance.addObserver(this);
     _controller.startReadingTimer();
     _applyReaderOrientation(ref.read(preferencesProvider));
@@ -211,21 +216,18 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
       if (mounted) {
         setState(() {
-          _book = readerData.book;
-          _chapters = readerData.chapters;
-          _chapterContents = List.of(readerData.chapterContents);
-          _emptyChapterIndexes.clear();
+          _chapterStore.initialize(readerData);
           _loading = false;
         });
         _controller.chapterCount = _chapters.length;
         // 控制器跟着书走、不随阅读页销毁，上次退出时的朗读高亮还留在上面。
         _controller.setTtsHighlight(null);
-        _bookTtsSettingsLoad = _loadBookTtsSettings();
+        _ttsCoordinator.beginLoadBookSettings();
         _controller.setCurrentChapterIndex(readerData.initialChapterIndex);
         if (_chapters.isNotEmpty) {
           _controller.setCurrentChapterId(
               _chapters[readerData.initialChapterIndex].id);
-          _syncTtsMediaSessionChapter();
+          _ttsCoordinator.syncMediaSessionChapter();
         }
         unawaited(_refreshBookmarkState());
 
@@ -272,7 +274,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           if (initialLocator != null) {
             unawaited(_applyLocator(initialLocator));
           } else {
-            unawaited(_offerTtsResumeCheckpoint());
+            unawaited(_ttsCoordinator.offerResumeCheckpoint());
           }
         });
       } else {
@@ -292,67 +294,19 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     }
   }
 
-  Future<void> _preloadAdjacentChapters(int centerIndex) async {
-    if (_book == null) return;
-
-    // We already have contents loaded for the initial index from loadBook.
-    // Use dataLoader to handle prefetching the rest.
-    final dataLoader = ref.read(readerDataLoaderProvider);
-    if (_book!.format == 'pdf') {
-      final loaded = await dataLoader.loadPdfPageTexts(
-          _book!, _chapters, [centerIndex - 1, centerIndex, centerIndex + 1],
-          ignoreIndexes: _loadedPdfTextPages);
-      if (loaded.isEmpty) return;
-      for (final entry in loaded.entries) {
-        _chapterContents[entry.key] = entry.value;
-        _loadedPdfTextPages.add(entry.key);
-      }
-      if (mounted) setState(() {});
-      return;
-    }
-
-    final indexes = [centerIndex, centerIndex - 1, centerIndex + 1]
-        .where((index) => index >= 0 && index < _chapters.length)
-        .toList(growable: false);
-    final dao = ref.read(bookDaoProvider);
-
-    // 先只取用户正在等的目标章，并立即刷新。旧实现按“上一章、当前章、
-    // 下一章”串行查询，目录跳转后必须等三次数据库读取都结束，正文和 AI
-    // 上下文才一起恢复，看起来像 AI 助手卡住了一下。
-    if (_chapterContents[centerIndex].isEmpty) {
-      final cached = await dao.getChapterContent(_chapters[centerIndex].id);
-      if (cached != null) {
-        _chapterContents[centerIndex] = cached;
-        if (cached.isEmpty) {
-          _emptyChapterIndexes.add(centerIndex);
-        } else {
-          _emptyChapterIndexes.remove(centerIndex);
-        }
-        if (mounted && _controller.currentChapterIndex == centerIndex) {
-          setState(() {});
-        }
-      }
-    }
-
-    // 邻章只是预热，不需要让当前整页再重建一次。并行读取也避免长目录里
-    // 连续翻章时排队等待。
-    await Future.wait([
-      for (final index in indexes.skip(1))
-        if (_chapterContents[index].isEmpty)
-          dao.getChapterContent(_chapters[index].id).then((cached) {
-            if (cached != null) _chapterContents[index] = cached;
-          }),
-    ]);
+  Future<void> _preloadAdjacentChapters(int centerIndex) {
+    return _chapterStore.preloadAdjacent(
+      centerIndex,
+      isCurrentChapter: () =>
+          mounted && _controller.currentChapterIndex == centerIndex,
+      onCurrentChapterLoaded: () {
+        if (mounted) setState(() {});
+      },
+    );
   }
 
-  void _trimChapterMemory(int centerIndex) {
-    if (_book?.format == 'pdf') return;
-    for (var index = 0; index < _chapterContents.length; index++) {
-      if ((index - centerIndex).abs() > 1) {
-        _chapterContents[index] = '';
-      }
-    }
-  }
+  void _trimChapterMemory(int centerIndex) =>
+      _chapterStore.trimMemory(centerIndex);
 
   Future<void> _saveProgress() async {
     if (_chapters.isEmpty) return;
@@ -452,25 +406,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   }
 
   Future<void> _loadPdfPageContent(int chapterIndex) async {
-    final book = _book;
-    if (book == null ||
-        book.format != 'pdf' ||
-        chapterIndex < 0 ||
-        chapterIndex >= _chapters.length ||
-        _loadedPdfTextPages.contains(chapterIndex)) {
-      return;
-    }
-    final loaded = await ref.read(readerDataLoaderProvider).loadPdfPageTexts(
-        book, _chapters, [chapterIndex - 1, chapterIndex, chapterIndex + 1],
-        ignoreIndexes: _loadedPdfTextPages);
-    if (loaded.isEmpty) return;
-    if (!mounted) return;
-    setState(() {
-      for (final entry in loaded.entries) {
-        _chapterContents[entry.key] = entry.value;
-        _loadedPdfTextPages.add(entry.key);
-      }
-    });
+    final loaded = await _chapterStore.loadPdfPageContent(chapterIndex);
+    if (loaded && mounted) setState(() {});
   }
 
   @override
@@ -478,7 +415,6 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     WidgetsBinding.instance.removeObserver(this);
     _scrollDebounce?.cancel();
     _locatorHighlightTimer?.cancel();
-    _ttsCheckpointTimer?.cancel();
     _controller.pauseReadingTimer();
     WakelockPlus.disable();
     _todaySecondsFlush?.cancel();
@@ -488,11 +424,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     for (final sc in _scrollControllers.values) {
       sc.dispose();
     }
-    _ttsService.removeListener(_handleTtsCheckpointStateChanged);
-    _ttsMediaSession?.detach(_ttsService);
-    _ttsService.onHighlightChanged = null;
-    _ttsService.onContentCompleted = null;
-    unawaited(_ttsService.stop());
+    _ttsCoordinator.dispose();
     // 退出阅读器就交还给全局的方向设置。dispose 里不能再碰 ref，所以用
     // 上次 apply 时记下的值。
     if (supportsReaderLandscape) applyAppOrientation(_appOrientation);
@@ -522,10 +454,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       _todaySecondsFlush?.cancel();
       _todaySecondsFlush = null;
       _flushReadingSeconds();
-      if (_ttsService.isPlaying || _ttsService.isPaused) {
-        _ttsCheckpointTimer?.cancel();
-        unawaited(_saveTtsPlaybackCheckpoint());
-      }
+      _ttsCoordinator.onAppBackgrounded();
       unawaited(_saveProgress());
     } else if (state == AppLifecycleState.resumed) {
       _controller.startReadingTimer();
@@ -598,19 +527,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       return;
     }
 
-    var content = _chapterContents[chapterIndex];
-    if (content.isEmpty) {
-      content = await ref
-              .read(bookDaoProvider)
-              .getChapterContent(_chapters[chapterIndex].id) ??
-          '';
-      if (!mounted) return;
-      if (content.isNotEmpty) {
-        _chapterContents[chapterIndex] = content;
-      }
-    }
+    await _chapterStore.ensureChapterLoaded(chapterIndex);
+    if (!mounted) return;
 
-    final resolution = locator.resolveIn(_readableText(content));
+    final resolution = locator.resolveIn(
+      _chapterStore.readableTextAt(chapterIndex),
+    );
     final targetPosition =
         resolution?.position ?? locator.chapterPosition ?? 0.0;
     if (recordHistory) {
@@ -671,9 +593,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
               uri.fragment.isEmpty ? null : Uri.decodeComponent(uri.fragment),
         );
       } else {
-        _epubChapterFileNames ??=
-            EpubParser.readChapterFileNames(_book!.filePath);
-        final chapterFileNames = await _epubChapterFileNames!;
+        final chapterFileNames = await _chapterStore.loadEpubChapterFileNames();
         if (!mounted) return;
         target = EpubParser.resolveChapterHref(
           chapterFileNames,
@@ -701,7 +621,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       return;
     }
 
-    final targetHtml = await _loadChapterContentForLink(target.chapterIndex);
+    final targetHtml =
+        await _chapterStore.ensureChapterLoaded(target.chapterIndex);
     if (!mounted) return;
     final anchorTarget = target.anchor == null
         ? null
@@ -753,53 +674,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     );
   }
 
-  Future<String> _loadChapterContentForLink(int chapterIndex) async {
-    var content = _chapterContents[chapterIndex];
-    if (content.isNotEmpty) return content;
-    content = await ref
-            .read(bookDaoProvider)
-            .getChapterContent(_chapters[chapterIndex].id) ??
-        '';
-    if (mounted && content.isNotEmpty) {
-      _chapterContents[chapterIndex] = content;
-    }
-    return content;
-  }
-
-  Future<Uint8List?> _loadEpubImageForChapter(
-    int chapterIndex,
-    String imageSrc,
-  ) {
-    final book = _book;
-    if (book == null || book.format != 'epub' || book.filePath.isEmpty) {
-      return Future.value(null);
-    }
-    final cacheKey = '$chapterIndex::$imageSrc';
-    if (_epubImageCache.length >= 64 &&
-        !_epubImageCache.containsKey(cacheKey)) {
-      _epubImageCache.remove(_epubImageCache.keys.first);
-    }
-    return _epubImageCache.putIfAbsent(cacheKey, () async {
-      try {
-        _epubChapterFileNames ??=
-            EpubParser.readChapterFileNames(book.filePath);
-        final fileNames = await _epubChapterFileNames!;
-        final chapterFile = chapterIndex >= 0 && chapterIndex < fileNames.length
-            ? fileNames[chapterIndex]
-            : null;
-        return await EpubParser.loadImageBytes(
-          book.filePath,
-          chapterFileName: chapterFile,
-          imageSrc: imageSrc,
-        );
-      } catch (_) {
-        return null;
-      }
-    });
-  }
-
   Future<void> _previewEpubImage(int chapterIndex, String imageSrc) async {
-    final bytes = await _loadEpubImageForChapter(chapterIndex, imageSrc);
+    final bytes = await _chapterStore.loadEpubImage(chapterIndex, imageSrc);
     if (!mounted) return;
     if (bytes == null || bytes.isEmpty) {
       _showReaderMessage('无法加载这张插图。');
@@ -873,7 +749,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     _scrollDebounce?.cancel();
     try {
       await _saveProgress();
-      await _ttsCheckpointStore.clearForBook(widget.bookId);
+      await _ttsCoordinator.clearCheckpointOnExit();
     } catch (error, stackTrace) {
       developer.log(
         'Failed to save reading progress before exit',
@@ -897,117 +773,27 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       chapterListenable: _controller,
       currentChapterIndex: () => _controller.currentChapterIndex,
       chapterCount: _chapters.length,
-      onPreviousChapter: _playPreviousTtsChapter,
-      onNextChapter: _playNextTtsChapter,
-      onBeforePlay: _prepareTtsForPlayback,
-      onStartPlayback: _startTtsFromReadingPosition,
-      onSpeechRateChanged: _updateBookTtsSpeechRate,
-      onLanguageChanged: _updateBookTtsLanguage,
-      onVoiceChanged: _updateBookTtsVoice,
-      onSleepTimerChanged: _updateBookTtsSleepTimer,
-      onResetBookSettings: _resetBookTtsSettings,
+      onPreviousChapter: _ttsCoordinator.playPreviousChapter,
+      onNextChapter: _ttsCoordinator.playNextChapter,
+      onBeforePlay: _ttsCoordinator.prepareForPlayback,
+      onStartPlayback: _ttsCoordinator.startFromReadingPosition,
+      onSpeechRateChanged: _ttsCoordinator.updateSpeechRate,
+      onLanguageChanged: _ttsCoordinator.updateLanguage,
+      onVoiceChanged: _ttsCoordinator.updateVoice,
+      onSleepTimerChanged: _ttsCoordinator.updateSleepTimer,
+      onResetBookSettings: _ttsCoordinator.resetBookSettings,
     );
   }
 
-  void _handleTtsCheckpointStateChanged() {
-    if (_ttsService.currentText.isEmpty || _chapters.isEmpty) return;
-    if (_ttsService.isPlaying) {
-      _ttsCheckpointTimer ??= Timer(const Duration(seconds: 5), () {
-        _ttsCheckpointTimer = null;
-        unawaited(_saveTtsPlaybackCheckpoint());
-      });
-      return;
-    }
-
-    _ttsCheckpointTimer?.cancel();
-    _ttsCheckpointTimer = null;
-    if (_ttsService.isPaused || _ttsService.status == TTSStatus.error) {
-      unawaited(_saveTtsPlaybackCheckpoint());
-      return;
-    }
-    if (_ttsService.status == TTSStatus.ready &&
-        (_ttsService.progress <= 0 || _ttsService.progress >= 1)) {
-      unawaited(_ttsCheckpointStore.clearForBook(widget.bookId));
-    }
-  }
-
-  Future<void> _saveTtsPlaybackCheckpoint() async {
-    final chapterIndex = _controller.currentChapterIndex;
-    final text = _ttsService.currentText;
-    if (chapterIndex < 0 ||
-        chapterIndex >= _chapters.length ||
-        text.isEmpty ||
-        _ttsService.progress >= 1) {
-      return;
-    }
-    await _ttsCheckpointStore.save(
-      TtsPlaybackCheckpoint(
-        bookId: widget.bookId,
-        chapterId: _chapters[chapterIndex].id,
-        characterOffset: _ttsService.currentOffset,
-        updatedAt: DateTime.now().toUtc(),
-      ),
-    );
-  }
-
-  Future<void> _offerTtsResumeCheckpoint() async {
-    if (_ttsCheckpointPromptShown ||
-        _ttsService.isPlaying ||
-        _ttsService.isPaused) {
-      return;
-    }
-    final checkpoint = await _ttsCheckpointStore.load();
-    if (!mounted ||
-        checkpoint == null ||
-        checkpoint.bookId != widget.bookId ||
-        _ttsService.isPlaying ||
-        _ttsService.isPaused) {
-      return;
-    }
-    _ttsCheckpointPromptShown = true;
-
-    final chapterIndex = _chapters.indexWhere(
-      (chapter) => chapter.id == checkpoint.chapterId,
-    );
-    if (chapterIndex < 0) {
-      await _ttsCheckpointStore.clear();
-      return;
-    }
-
-    var content = _chapterContents[chapterIndex];
-    if (content.isEmpty && _book?.format == 'pdf') {
-      await _loadPdfPageContent(chapterIndex);
-      if (!mounted) return;
-      content = _chapterContents[chapterIndex];
-    } else if (content.isEmpty) {
-      content = await ref
-              .read(bookDaoProvider)
-              .getChapterContent(checkpoint.chapterId) ??
-          '';
-      if (!mounted) return;
-      if (content.isNotEmpty) {
-        _chapterContents[chapterIndex] = content;
-      }
-    }
-    final readableContent = _readableText(content);
-    if (readableContent.isEmpty ||
-        checkpoint.characterOffset >= readableContent.length) {
-      await _ttsCheckpointStore.clear();
-      return;
-    }
-    if (_ttsService.isPlaying || _ttsService.isPaused) return;
-
-    final percent =
-        ((checkpoint.characterOffset / readableContent.length) * 100)
-            .round()
-            .clamp(0, 99);
+  Future<bool> _confirmResumeTtsCheckpoint(
+    String chapterTitle,
+    int percent,
+  ) async {
     final shouldResume = await showDialog<bool>(
       context: context,
       builder: (dialogContext) => AlertDialog(
         title: const Text('继续上次朗读？'),
-        content: Text(
-          '上次朗读停在「${_chapters[chapterIndex].title}」约 $percent% 处。',
-        ),
+        content: Text('上次朗读停在「$chapterTitle」约 $percent% 处。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(false),
@@ -1021,557 +807,32 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         ],
       ),
     );
-    if (!mounted) return;
-    if (shouldResume != true) {
-      await _ttsCheckpointStore.clear();
-      return;
-    }
-    await _playTtsChapter(
-      chapterIndex,
-      startOffset: checkpoint.characterOffset,
-    );
+    return shouldResume == true;
   }
 
-  Future<void> _loadBookTtsSettings() async {
-    try {
-      final settings =
-          await ref.read(bookTtsSettingsDaoProvider).getForBook(widget.bookId);
-      if (!mounted) return;
-      if (settings == null) {
-        final globalRate = ref
-            .read(sharedPreferencesProvider)
-            .getDouble(TTSService.speechRateStorageKey);
-        _bookSleepTimerOption = TTSSleepTimerOption.off;
-        await _ttsService.resetBookOverrides(globalSpeechRate: globalRate);
-        return;
-      }
-
-      await _ttsService.setSpeechRate(settings.speechRate, persist: false);
-      final language = settings.language;
-      if (language != null && language.isNotEmpty) {
-        await _ttsService.setLanguage(language);
-      }
-      final voiceName = settings.voiceName;
-      final voiceLocale = settings.voiceLocale;
-      if (voiceName != null && voiceLocale != null) {
-        await _ttsService.setVoice(
-          TTSVoice(name: voiceName, locale: voiceLocale),
-        );
-      }
-      _bookSleepTimerOption =
-          ttsSleepTimerOptionFromStorage(settings.sleepTimerOption);
-      _ttsService.restoreSleepTimerPreference(_bookSleepTimerOption);
-    } catch (error, stackTrace) {
-      developer.log(
-        'Failed to load per-book TTS settings',
-        name: 'reader.tts',
-        error: error,
-        stackTrace: stackTrace,
-      );
-    }
+  void _switchChapterForTts(int targetIndex) {
+    _cancelPositionRestore();
+    _chapterTransitionDirection =
+        targetIndex >= _controller.currentChapterIndex ? 1 : -1;
+    _controller.setCurrentChapterIndex(targetIndex);
+    _controller.setCurrentChapterId(_chapters[targetIndex].id);
+    _trimChapterMemory(targetIndex);
+    unawaited(_preloadAdjacentChapters(targetIndex));
+    unawaited(_refreshBookmarkState());
   }
 
-  Future<void> _prepareTtsForPlayback() async {
-    final loading = _bookTtsSettingsLoad;
-    if (loading != null) await loading;
-    if (_ttsService.sleepTimerOption == TTSSleepTimerOption.off &&
-        _ttsService.preferredSleepTimerOption != TTSSleepTimerOption.off) {
-      _ttsService.activatePreferredSleepTimer();
-    }
-  }
-
-  Future<void> _persistBookTtsSettings() async {
-    final voice = _ttsService.voice;
-    await ref.read(bookTtsSettingsDaoProvider).save(
-          bookId: widget.bookId,
-          language: _ttsService.language,
-          voiceName: voice?.name,
-          voiceLocale: voice?.locale,
-          speechRate: _ttsService.speechRate,
-          sleepTimerOption: _bookSleepTimerOption.name,
-        );
-  }
-
-  Future<void> _updateBookTtsSpeechRate(double rate) async {
-    await _ttsService.setSpeechRate(rate, persist: false);
-    await _saveBookTtsSettingsWithFeedback();
-  }
-
-  Future<void> _updateBookTtsLanguage(String language) async {
-    final changed = await _ttsService.setLanguage(language);
-    if (!changed) {
-      _showTtsMessage('系统语音引擎不支持该语言。');
-      return;
-    }
-    await _saveBookTtsSettingsWithFeedback();
-    await _ttsService.applyPlaybackSettings();
-  }
-
-  Future<void> _updateBookTtsVoice(TTSVoice? voice) async {
-    final changed = await _ttsService.setVoice(voice);
-    if (!changed) {
-      _showTtsMessage(_ttsService.lastError ?? '系统语音引擎无法切换到该声音。');
-      return;
-    }
-    await _saveBookTtsSettingsWithFeedback();
-    await _ttsService.applyPlaybackSettings();
-  }
-
-  Future<void> _updateBookTtsSleepTimer(
-    TTSSleepTimerOption option,
-  ) async {
-    _bookSleepTimerOption = option;
-    _ttsService.setSleepTimer(option);
-    await _saveBookTtsSettingsWithFeedback();
-  }
-
-  Future<void> _resetBookTtsSettings() async {
-    try {
-      await ref.read(bookTtsSettingsDaoProvider).reset(widget.bookId);
-      final globalRate = ref
-          .read(sharedPreferencesProvider)
-          .getDouble(TTSService.speechRateStorageKey);
-      _bookSleepTimerOption = TTSSleepTimerOption.off;
-      await _ttsService.resetBookOverrides(globalSpeechRate: globalRate);
-      await _ttsService.applyPlaybackSettings();
-      _showTtsMessage('已恢复全局 TTS 设置。');
-    } catch (error) {
-      _showTtsMessage('恢复全局 TTS 设置失败：$error');
-    }
-  }
-
-  Future<void> _saveBookTtsSettingsWithFeedback() async {
-    try {
-      await _persistBookTtsSettings();
-    } catch (error) {
-      _showTtsMessage('保存本书 TTS 设置失败：$error');
-    }
-  }
-
-  void _showTtsMessage(String message) {
+  void _showTtsMessage(String message, {Duration? duration}) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(message)),
+      SnackBar(
+        content: Text(message),
+        duration: duration ?? const Duration(seconds: 4),
+      ),
     );
   }
 
-  Future<void> _startTtsFromSelection(
-    String selectedText,
-    int startOffset,
-    int endOffset,
-  ) async {
-    final chapterIndex = _controller.currentChapterIndex;
-    if (chapterIndex < 0 || chapterIndex >= _chapterContents.length) return;
-    final content = _readableText(_chapterContents[chapterIndex]);
-    if (content.trim().isEmpty) return;
-
-    final resolvedOffset = _resolveSelectionOffset(
-      content,
-      selectedText,
-      startOffset,
-    );
-    _attachTtsToChapter();
-    final tts = ref.read(ttsServiceProvider);
-    await _prepareTtsForPlayback();
-    if (!mounted) return;
-    // 面板先弹出来，不等外部语音服务把第一段合成回来；读没读起来、出了
-    // 什么错，面板里都看得到。
-    _showTtsPanel(content);
-    final started = await tts.playFromOffset(content, resolvedOffset);
-    if (!started && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(tts.lastError ?? '无法从所选文本开始朗读。'),
-          duration: const Duration(seconds: 5),
-        ),
-      );
-    }
-  }
-
-  int _resolveSelectionOffset(
-    String content,
-    String selectedText,
-    int requestedOffset,
-  ) {
-    final offset = requestedOffset.clamp(0, content.length);
-    if (selectedText.isEmpty) return offset;
-    final end = offset + selectedText.length;
-    if (end <= content.length &&
-        content.substring(offset, end) == selectedText) {
-      return offset;
-    }
-
-    var bestMatch = -1;
-    var searchFrom = 0;
-    while (searchFrom < content.length) {
-      final match = content.indexOf(selectedText, searchFrom);
-      if (match < 0) break;
-      if (bestMatch < 0 ||
-          (match - offset).abs() < (bestMatch - offset).abs()) {
-        bestMatch = match;
-      }
-      searchFrom = match + selectedText.length;
-    }
-    return bestMatch >= 0 ? bestMatch : offset;
-  }
-
-  /// 让朗读跟当前章节对上：高亮、跟读、读完接下一章、通知栏的章节信息。
-  /// 每次开始朗读一章前调用。
-  void _attachTtsToChapter() {
-    _syncTtsMediaSessionChapter();
-    final tts = ref.read(ttsServiceProvider);
-    tts.onHighlightChanged = _handleTtsHighlight;
-    tts.onContentCompleted = _handleTtsChapterCompleted;
-  }
-
-  void _handleTtsHighlight(TtsHighlight? highlight) {
-    if (!mounted) return;
-    _controller.setTtsHighlight(highlight);
-    // 翻页模式由 PagedReader 自己翻到高亮那页。
-    if (highlight == null ||
-        _book?.format == 'pdf' ||
-        _controller.readingMode != ReadingMode.scroll) {
-      return;
-    }
-    _scrollControllers[_controller.currentChapterIndex]?.reveal(
-      highlight.focusStart,
-      highlight.focusEnd,
-    );
-  }
-
-  /// 从正在看的地方开始朗读。阅读工具栏、朗读面板、通知栏在没有暂停中的
-  /// 朗读时按播放都走这里。
-  Future<void> _startTtsFromReadingPosition() async {
-    final chapterIndex = _controller.currentChapterIndex;
-    if (chapterIndex < 0 || chapterIndex >= _chapterContents.length) return;
-    final tts = ref.read(ttsServiceProvider);
-    await _prepareTtsForPlayback();
-    if (!mounted || chapterIndex != _controller.currentChapterIndex) return;
-    final content = _readableText(_chapterContents[chapterIndex]);
-    _attachTtsToChapter();
-    final started = await tts.playFromOffset(
-      content,
-      _ttsStartOffset(content),
-    );
-    if (!started && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(tts.lastError ?? '无法启动语音朗读。'),
-          duration: const Duration(seconds: 5),
-        ),
-      );
-    }
-  }
-
-  /// 朗读的起点：屏幕正中那一句的句首。还停在章首时从头读，不然一打开
-  /// 新章就从半屏之下读起，开头那几段被跳过。
-  int _ttsStartOffset(String content) {
-    if (content.isEmpty) return 0;
-    final chapterIndex = _controller.currentChapterIndex;
-    int? center;
-    if (_book?.format != 'pdf') {
-      if (_controller.readingMode == ReadingMode.scroll) {
-        final controller = _scrollControllers[chapterIndex];
-        if (controller != null && controller.isAtTop) return 0;
-        center = controller?.centerCharOffset;
-      } else if (_pageStartsChapter == chapterIndex && _pageStarts.isNotEmpty) {
-        // 翻页模式记的进度就是当前页第一个字。
-        final pageStart = (_controller.scrollPosition * content.length).round();
-        var page = 0;
-        while (page + 1 < _pageStarts.length &&
-            _pageStarts[page + 1] <= pageStart) {
-          page++;
-        }
-        if (page == 0) return 0;
-        final pageEnd = page + 1 < _pageStarts.length
-            ? _pageStarts[page + 1]
-            : content.length;
-        center = (_pageStarts[page] + pageEnd) ~/ 2;
-      }
-    }
-    center ??= (content.length * _controller.scrollPosition).floor();
-    if (center <= 0) return 0;
-    return SentenceSplitter.sentenceStartAt(
-      content,
-      center.clamp(0, content.length).toInt(),
-    );
-  }
-
-  void _handlePagesLaidOut(int chapterIndex, String text, List<int> starts) {
-    if (chapterIndex != _controller.currentChapterIndex) return;
-    _pageStarts = starts;
-    _pageStartsChapter = chapterIndex;
-    // 朗读单位不跨页，翻页才跟得上朗读。
-    _ttsService.setSpeechBreaks(text, starts);
-  }
-
-  void _syncTtsMediaSessionChapter() {
-    final book = _book;
-    final chapterIndex = _controller.currentChapterIndex;
-    if (book == null || chapterIndex < 0 || chapterIndex >= _chapters.length) {
-      return;
-    }
-    final chapter = _chapters[chapterIndex];
-    _ttsMediaSession?.updateChapter(
-      bookId: book.id,
-      chapterId: chapter.id,
-      bookTitle: book.title,
-      chapterTitle: chapter.title,
-      author: book.author,
-      hasPreviousChapter: chapterIndex > 0,
-      hasNextChapter: chapterIndex < _chapters.length - 1,
-    );
-  }
-
-  Future<void> _handleTtsChapterCompleted() async {
-    if (!mounted || _ttsChapterTransitionInProgress || _chapters.isEmpty) {
-      return;
-    }
-    final completedIndex = _controller.currentChapterIndex;
-    final tts = ref.read(ttsServiceProvider);
-    if (completedIndex >= _chapters.length - 1) {
-      tts.cancelSleepTimer();
-      _controller.setTtsHighlight(null);
-      return;
-    }
-
-    await _playTtsChapter(
-      completedIndex + 1,
-      expectedCurrentIndex: completedIndex,
-    );
-  }
-
-  Future<void> _playPreviousTtsChapter() {
-    return _playTtsChapter(_controller.currentChapterIndex - 1);
-  }
-
-  Future<void> _playNextTtsChapter() {
-    return _playTtsChapter(_controller.currentChapterIndex + 1);
-  }
-
-  Future<void> _playTtsChapter(
-    int targetIndex, {
-    int? expectedCurrentIndex,
-    int? startOffset,
-  }) async {
-    if (!mounted ||
-        targetIndex < 0 ||
-        targetIndex >= _chapters.length ||
-        (expectedCurrentIndex != null &&
-            _controller.currentChapterIndex != expectedCurrentIndex)) {
-      return;
-    }
-    final transitionRevision = ++_ttsChapterTransitionRevision;
-    _ttsChapterTransitionInProgress = true;
-    try {
-      final tts = ref.read(ttsServiceProvider);
-      if (expectedCurrentIndex == null && (tts.isPlaying || tts.isPaused)) {
-        await tts.stop(cancelSleepTimer: false);
-      }
-      await _saveProgress();
-      if (!mounted ||
-          transitionRevision != _ttsChapterTransitionRevision ||
-          (expectedCurrentIndex != null &&
-              expectedCurrentIndex != _controller.currentChapterIndex)) {
-        return;
-      }
-
-      _cancelPositionRestore();
-      _chapterTransitionDirection =
-          targetIndex >= _controller.currentChapterIndex ? 1 : -1;
-      _controller.setCurrentChapterIndex(targetIndex);
-      _controller.setCurrentChapterId(_chapters[targetIndex].id);
-      _trimChapterMemory(targetIndex);
-      unawaited(_preloadAdjacentChapters(targetIndex));
-      unawaited(_refreshBookmarkState());
-
-      if (_book?.format == 'pdf') {
-        await _loadPdfPageContent(targetIndex);
-        _pdfReaderKey.currentState?.goToPage(targetIndex);
-      } else if (_chapterContents[targetIndex].isEmpty) {
-        final loaded = await ref
-            .read(bookDaoProvider)
-            .getChapterContent(_chapters[targetIndex].id);
-        if (!mounted || transitionRevision != _ttsChapterTransitionRevision) {
-          return;
-        }
-        if (loaded != null && loaded.isNotEmpty) {
-          setState(() => _chapterContents[targetIndex] = loaded);
-        }
-      }
-
-      final content = _readableText(_chapterContents[targetIndex]);
-      if (content.trim().isEmpty) {
-        ref.read(ttsServiceProvider).cancelSleepTimer();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('目标章节没有可朗读的文字，连续朗读已停止。')),
-          );
-        }
-        return;
-      }
-
-      _attachTtsToChapter();
-      final normalizedStartOffset =
-          startOffset?.clamp(0, content.length).toInt();
-      if (normalizedStartOffset != null) {
-        final targetPosition =
-            content.isEmpty ? 0.0 : normalizedStartOffset / content.length;
-        _restoreChapterPosition(targetIndex, targetPosition);
-      }
-      await WidgetsBinding.instance.endOfFrame;
-      if (!mounted ||
-          transitionRevision != _ttsChapterTransitionRevision ||
-          targetIndex != _controller.currentChapterIndex) {
-        return;
-      }
-      await _prepareTtsForPlayback();
-      if (!mounted || transitionRevision != _ttsChapterTransitionRevision) {
-        return;
-      }
-      final started = normalizedStartOffset == null
-          ? await tts.play(content)
-          : await tts.playFromOffset(content, normalizedStartOffset);
-      if (!started && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(tts.lastError ?? '无法继续朗读目标章节。'),
-            duration: const Duration(seconds: 5),
-          ),
-        );
-      }
-    } finally {
-      if (transitionRevision == _ttsChapterTransitionRevision) {
-        _ttsChapterTransitionInProgress = false;
-      }
-    }
-  }
-
-  void _stopTtsForManualChapterNavigation() {
-    _ttsChapterTransitionRevision++;
-    final tts = ref.read(ttsServiceProvider);
-    if (tts.isPlaying || tts.isPaused || _ttsChapterTransitionInProgress) {
-      unawaited(tts.stop());
-    }
-    _ttsChapterTransitionInProgress = false;
-    _controller.setTtsHighlight(null);
-  }
-
-  String _readableText(String content) {
-    if (_book?.format == 'epub') {
-      return EpubParser.stripHtml(content);
-    }
-    return content;
-  }
-
-  Stream<PassageChapter> _passageChapters(List<Chapter> chapters) async* {
-    final dao = ref.read(bookDaoProvider);
-    final bookId = widget.bookId;
-    final isEpub = _book?.format == 'epub';
-    for (var i = 0; i < chapters.length; i += 24) {
-      final end = (i + 24).clamp(i, chapters.length);
-      final batch = chapters.sublist(i, end);
-      final contents = await dao.getChapterContentBatch(
-        bookId,
-        batch.map((chapter) => chapter.id).toList(growable: false),
-      );
-      final rows = [
-        for (final chapter in batch)
-          if (contents[chapter.id] case final String text)
-            (id: chapter.id, title: chapter.title, text: text),
-      ];
-      if (rows.length != batch.length) {
-        throw StateError('Reader text missing for one or more chapters');
-      }
-      final texts = isEpub
-          ? await EpubParser.stripHtmlBatch(rows.map((row) => row.text))
-          : rows.map((row) => row.text).toList(growable: false);
-      for (var j = 0; j < rows.length; j++) {
-        yield (id: rows[j].id, title: rows[j].title, text: texts[j]);
-      }
-    }
-  }
-
-  Future<ReadPassageResult> _searchReadPassages(
-    String term,
-    List<Chapter> chapters,
-    String selectedChapterText,
-    int readEnd,
-  ) async {
-    final dao = ref.read(bookDaoProvider);
-    final bookId = widget.bookId;
-    final lastChapter = chapters.last;
-    final search = ReadPassageSearch(bookId: bookId, query: term);
-    await for (final chapter
-        in _passageChapters(chapters.sublist(0, chapters.length - 1))) {
-      search.add(chapter);
-    }
-    search.add(
-      (id: lastChapter.id, title: lastChapter.title, text: selectedChapterText),
-      readEnd: readEnd,
-    );
-
-    final byId = {for (final chapter in chapters) chapter.id: chapter};
-    final notes = <({Note note, Chapter chapter})>[];
-    for (final note in await dao.notesOnChapters(bookId)) {
-      final chapter = byId[note.chapterId];
-      if (chapter == null || note.type == 'bookmark') continue;
-      if (!search.matches(note.selectedText) && !search.matches(note.content)) {
-        continue;
-      }
-      if (chapter.id == lastChapter.id) {
-        final start = note.positionStart;
-        final selected = note.selectedText;
-        final end = note.positionEnd ??
-            (start == null || selected == null
-                ? null
-                : start + selected.length);
-        if (start == null ||
-            end == null ||
-            start < 0 ||
-            end <= start ||
-            end > readEnd) {
-          continue;
-        }
-        if (selected != null &&
-            selected.isNotEmpty &&
-            selectedChapterText.substring(start, end).trim() !=
-                selected.trim()) {
-          continue;
-        }
-      }
-      notes.add((note: note, chapter: chapter));
-    }
-    notes.sort((a, b) {
-      final byChapter = b.chapter.sortOrder.compareTo(a.chapter.sortOrder);
-      if (byChapter != 0) return byChapter;
-      return (b.note.positionStart ?? -1).compareTo(a.note.positionStart ?? -1);
-    });
-
-    return (
-      first: search.first,
-      recent: search.recent,
-      notes: [
-        for (final entry in notes.take(5))
-          (
-            chapter: entry.chapter.title,
-            excerpt: [
-              if (entry.note.selectedText?.trim().isNotEmpty ?? false)
-                entry.note.selectedText!.trim(),
-              if (entry.note.content?.trim().isNotEmpty ?? false)
-                entry.note.content!.trim(),
-            ].join('\n'),
-            locator: ReaderLocator(
-              bookId: bookId,
-              chapterId: entry.chapter.id,
-              textOffsetStart: entry.note.positionStart,
-              textOffsetEnd: entry.note.positionEnd,
-              selectedText: entry.note.selectedText,
-            ),
-          ),
-      ],
-    );
-  }
+  void _stopTtsForManualChapterNavigation() =>
+      _ttsCoordinator.stopForManualNavigation();
 
   Future<void> _openReadPassage(
     String selectedText,
@@ -1591,7 +852,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         index >= _chapterContents.length) {
       return;
     }
-    final text = _readableText(_chapterContents[index]);
+    final text = _chapterStore.readableTextAt(index);
     // 不用章内百分比猜边界，也不在后文里猜同名词的出现位置。
     if (startOffset < 0 ||
         endOffset <= startOffset ||
@@ -1602,11 +863,11 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     }
     final cutoff =
         endOffset - (selectedText.length - selectedText.trimRight().length);
-    final results = _searchReadPassages(
-      term,
-      _chapters.sublist(0, index + 1),
-      text,
-      cutoff,
+    final results = _chapterStore.searchReadPassages(
+      term: term,
+      targetChapters: _chapters.sublist(0, index + 1),
+      selectedChapterText: text,
+      readEnd: cutoff,
     );
     final locator = await showModalBottomSheet<ReaderLocator>(
       context: context,
@@ -1692,7 +953,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         _book?.format != 'pdf') {
       var completed = false;
       try {
-        await for (final chapter in _passageChapters(List.of(_chapters))) {
+        await for (final chapter
+            in _chapterStore.passageChapters(List.of(_chapters))) {
           if (!mounted) return;
           search.add(chapter);
         }
@@ -1734,7 +996,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     String? selectedText,
   ]) {
     final content = _controller.currentChapterIndex < _chapterContents.length
-        ? _readableText(_chapterContents[_controller.currentChapterIndex])
+        ? _chapterStore.readableTextAt(_controller.currentChapterIndex)
         : null;
     final chapter = _chapters.isNotEmpty
         ? _chapters[_controller.currentChapterIndex]
@@ -1945,8 +1207,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     }
 
     if (chapterIndex < 0 || chapterIndex >= _chapterContents.length) return;
-    final content = _readableText(_chapterContents[chapterIndex]);
-    final resolvedStart = _resolveSelectionOffset(
+    final content = _chapterStore.readableTextAt(chapterIndex);
+    final resolvedStart = ReaderChapterStore.resolveSelectionOffset(
       content,
       term,
       startOffset + leadingWhitespace,
@@ -2205,9 +1467,11 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
               if (!tts.isPlaying && !tts.isPaused) {
                 // 不等开读：外部语音服务要等第一段合成回来，面板先弹出来，
                 // 读没读起来、出了什么错都在面板里看得到。
-                unawaited(_startTtsFromReadingPosition());
+                unawaited(_ttsCoordinator.startFromReadingPosition());
               }
-              _showTtsPanel(_readableText(content));
+              _showTtsPanel(
+                _chapterStore.readableTextAt(readerState.chapterIndex),
+              );
             },
           ),
           readerBody: Stack(
@@ -2226,8 +1490,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           ttsMiniPlayer:
               (ttsPlaybackState.isPlaying || ttsPlaybackState.isPaused)
                   ? TtsMiniPlayer(
-                      content: _readableText(content),
-                      onTap: () => _showTtsPanel(_readableText(content)),
+                      content: _chapterStore.readableTextAt(
+                        readerState.chapterIndex,
+                      ),
+                      onTap: () => _showTtsPanel(
+                        _chapterStore.readableTextAt(readerState.chapterIndex),
+                      ),
                     )
                   : null,
         ),
@@ -2336,7 +1604,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     }
 
     if (content.isEmpty) {
-      if (!_emptyChapterIndexes.contains(chapterIndex)) {
+      if (!_chapterStore.emptyChapterIndexes.contains(chapterIndex)) {
         return const Center(child: CircularProgressIndicator());
       }
       return _buildEmptyChapter(chapter, chapterIndex);
@@ -2345,7 +1613,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     final bookNotes =
         ref.watch(notesForBookProvider(widget.bookId)).valueOrNull ??
             const <Note>[];
-    final readableContent = _readableText(content);
+    final readableContent = _chapterStore.readableTextAt(chapterIndex);
     final chapterAnnotations = resolveChapterAnnotations(
       bookNotes,
       chapter.id,
@@ -2375,14 +1643,17 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         pageTurnEffect: readingPreferences.pageTurnEffect,
         initialPosition: _controller.scrollPosition,
         onPositionChanged: _onPagePositionChanged,
-        onPaginated: (starts) =>
-            _handlePagesLaidOut(chapterIndex, readableContent, starts),
+        onPaginated: (starts) => _ttsCoordinator.onPagesLaidOut(
+          chapterIndex,
+          readableContent,
+          starts,
+        ),
         onAdvanceBeyondLast:
             chapterIndex < _chapters.length - 1 ? _goToNext : null,
         onRetreatBeforeFirst: chapterIndex > 0 ? _goToPreviousAtEnd : null,
         onAiAction: (text) => _showAiPanel(null, text),
         onTranslateAction: translationEnabled ? _handleTranslation : null,
-        onTtsAction: _startTtsFromSelection,
+        onTtsAction: _ttsCoordinator.startFromSelection,
         onReadPassageAction: _openReadPassage,
         onVocabularyAction: _handleVocabulary,
         onHighlightAction: _handleHighlight,
@@ -2421,7 +1692,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         ttsHighlight: ttsHighlight,
         onAiAction: (text) => _showAiPanel(null, text),
         onTranslateAction: translationEnabled ? _handleTranslation : null,
-        onTtsAction: _startTtsFromSelection,
+        onTtsAction: _ttsCoordinator.startFromSelection,
         onReadPassageAction: _openReadPassage,
         onVocabularyAction: _handleVocabulary,
         onHighlightAction: _handleHighlight,
@@ -2429,7 +1700,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         locatorHighlightStart: _locatorHighlightStart,
         locatorHighlightEnd: _locatorHighlightEnd,
         onLinkTap: (link) => unawaited(_handleEpubLink(link)),
-        imageLoader: (src) => _loadEpubImageForChapter(chapterIndex, src),
+        imageLoader: (src) => _chapterStore.loadEpubImage(chapterIndex, src),
         annotations: chapterAnnotations,
         onAnnotationTap: (id) => unawaited(_handleAnnotationTap(id)),
       );
@@ -2455,7 +1726,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         ttsHighlight: ttsHighlight,
         onAiAction: (text) => _showAiPanel(null, text),
         onTranslateAction: translationEnabled ? _handleTranslation : null,
-        onTtsAction: _startTtsFromSelection,
+        onTtsAction: _ttsCoordinator.startFromSelection,
         onReadPassageAction: _openReadPassage,
         onVocabularyAction: _handleVocabulary,
         onHighlightAction: _handleHighlight,
@@ -2589,9 +1860,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
     if (mode == ReadingMode.scroll) {
       // 滚动模式没有页，朗读单位不用再按页断开。
-      _pageStarts = const [];
-      _pageStartsChapter = -1;
-      _ttsService.setSpeechBreaks('', const []);
+      _ttsCoordinator.clearPageBreaks();
       // 两种模式的位置都是字符比例，滚动阅读器挂上后直接定位到同一个字。
       _restoreChapterPosition(chapterIndex, anchor);
     } else {
