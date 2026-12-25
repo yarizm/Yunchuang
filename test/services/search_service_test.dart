@@ -2,6 +2,8 @@ import 'package:drift/drift.dart' hide isNotNull, isNull;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yunchuang/database/app_database.dart';
+import 'package:yunchuang/providers/ai/agent_models.dart';
+import 'package:yunchuang/providers/ai/agent_tools.dart';
 import 'package:yunchuang/services/search_service.dart';
 
 void main() {
@@ -333,6 +335,62 @@ void main() {
         await service.search('NOT'),
         isEmpty,
       );
+    });
+  });
+
+  group('SearchCurrentBookTool CJK/trigram and spoiler boundary', () {
+    test(
+        'handles 2-char CJK, 3-char trigram CJK, ASCII case-folding, and read cutoff',
+        () async {
+      final bookId = await insertBook(title: '综合检索测试');
+      final ch1 = await insertChapter(
+        bookId: bookId,
+        title: '第一章',
+        content: '前半段写贾芸与分布式架构以及 CPU 调度。后半段剧透：宝玉出走。',
+        sortOrder: 0,
+      );
+      await insertChapter(
+        bookId: bookId,
+        title: '第二章',
+        content: '未读章节：分布式算法与宝玉重逢。',
+        sortOrder: 1,
+      );
+
+      final tool = SearchCurrentBookTool(database);
+      final strictContext = AgentContext(
+        bookId: bookId,
+        bookTitle: '综合检索测试',
+        currentChapterId: ch1,
+        currentChapterOrder: 0,
+        currentPosition: 0.55,
+        spoilerProtectionLevel: SpoilerProtectionLevel.strict,
+      );
+
+      // 2-char CJK in read portion -> hits ch1 only
+      final twoChar = await tool.run({'query': '贾芸'}, strictContext);
+      expect((twoChar.data['matches'] as List), hasLength(1));
+
+      // 3-char CJK via trigram pre-filter -> must NOT leak chapter 2
+      final threeChar = await tool.run({'query': '分布式'}, strictContext);
+      final threeMatches = threeChar.data['matches'] as List;
+      expect(threeMatches, hasLength(1));
+      expect((threeMatches.single as Map)['chapterId'], ch1);
+
+      // Unread suffix inside current chapter -> must NOT leak '宝玉'
+      final unreadSpoiler = await tool.run({'query': '宝玉'}, strictContext);
+      expect((unreadSpoiler.data['matches'] as List), isEmpty);
+
+      // Case-insensitive ASCII in read portion -> hits 'CPU'
+      final ascii = await tool.run({'query': 'cpu'}, strictContext);
+      expect((ascii.data['matches'] as List), hasLength(1));
+
+      // Full-book scope -> finds both chapters for 3-char '分布式'
+      final fullContext = strictContext.copyWith(
+        spoilerProtectionLevel: SpoilerProtectionLevel.fullBook,
+      );
+      final fullThree =
+          await tool.run({'query': '分布式', 'scope': 'full'}, fullContext);
+      expect((fullThree.data['matches'] as List), hasLength(2));
     });
   });
 }

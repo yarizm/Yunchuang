@@ -123,6 +123,7 @@ class _PagedReaderState extends State<PagedReader> {
   static const _inputTurnDuration = Duration(milliseconds: 300);
 
   late PageController _pageController;
+  List<PageBox> _pages = const [];
   List<int> _pageOffsets = [];
   int _currentPage = 0;
   double _pageHeight = 0;
@@ -296,6 +297,7 @@ class _PagedReaderState extends State<PagedReader> {
     _paginationRevision++;
     _pageHeight = 0;
     _pageWidth = 0;
+    _pages = const [];
     _pageOffsets = [];
     _paragraphLineCache.clear();
   }
@@ -345,14 +347,14 @@ class _PagedReaderState extends State<PagedReader> {
 
       final anchor =
           _pageOffsets.isEmpty ? widget.initialPosition : currentPosition;
-      final nextOffsets = await _paginateContentAsync(
+      final nextPages = await _paginateContentAsync(
         _pageWidth,
         _pageHeight,
         revision,
       );
 
       if (!mounted ||
-          nextOffsets == null ||
+          nextPages == null ||
           revision != _paginationRevision ||
           _pendingPageCompute != null ||
           _pageWidth != width ||
@@ -361,7 +363,10 @@ class _PagedReaderState extends State<PagedReader> {
         return;
       }
 
-      _pageOffsets = nextOffsets;
+      _pages = nextPages;
+      _pageOffsets = nextPages.isEmpty
+          ? const [0]
+          : [for (final page in nextPages) page.startOffset];
       final startPage =
           anchor >= 1.0 ? _pageOffsets.length - 1 : _pageForPosition(anchor);
       _currentPage = startPage;
@@ -369,7 +374,7 @@ class _PagedReaderState extends State<PagedReader> {
       _inputTurnTarget = null;
 
       setState(() {});
-      widget.onPaginated?.call(List.unmodifiable(nextOffsets));
+      widget.onPaginated?.call(List.unmodifiable(_pageOffsets));
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _pageController.hasClients) {
           _pageController.jumpToPage(startPage);
@@ -417,37 +422,32 @@ class _PagedReaderState extends State<PagedReader> {
     );
   }
 
-  Future<List<int>?> _paginateContentAsync(
+  Future<List<PageBox>?> _paginateContentAsync(
     double pageWidth,
     double pageHeight,
     int revision,
   ) async {
-    if (widget.content.isEmpty) return const [0];
+    if (widget.content.isEmpty) return const [];
 
     final textDirection = Directionality.maybeOf(context) ?? TextDirection.ltr;
     final contentWidth = math.max(1.0, pageWidth - widget.margin * 2);
     // 正文是 SelectableText，底下的 RenderEditable 排版时先从宽度里扣掉
-    // 光标的位置（1 像素间隙 + 光标宽 2 像素）。度量不扣的话，一行恰好
-    // 排满时渲染端要多断一行：400 宽、18 号字的正文区正好 20 个汉字，
-    // 渲染只放得下 19 个，三位数段号的段落就从两行变三行，一页多出好几行，
-    // 页底的字被挤到页外看不见。标题是普通 Text，不扣。
+    // 光标的位置（1 像素间隙 + 光标宽 2 像素）。宽度对齐后保留一行安全
+    // 缓冲（对抗西文单词在句级高亮拆分时的断行微差），较原先两行余量收回一行。
     final bodyWidth = math.max(1.0, contentWidth - _selectableCaretMargin);
-    // 两行余量是查出上面那个宽度差之前留的（旧 layoutSlack），那时把它
-    // 当成渲染端「不可归因的断行差异」。宽度对齐之后理论上用不着了，先
-    // 保留，免得这次改动顺带改变每页的字数。
     final pageBodyHeight = math.max(
       1.0,
       pageHeight -
           _effectiveTopPadding -
           _pageBottomPadding -
-          widget.fontSize * widget.lineHeight * 2,
+          widget.fontSize * widget.lineHeight,
     );
     final firstPageBodyHeight = math.max(
       1.0,
       pageBodyHeight - _titleBlockHeight(contentWidth, textDirection),
     );
     final paragraphs = RegExp(r'[^\n]+').allMatches(widget.content).toList();
-    if (paragraphs.isEmpty) return const [0];
+    if (paragraphs.isEmpty) return const [];
 
     // 与渲染端一致：每个段落独立断行，段首带缩进前缀。行盒偏移在度量
     // 文本（缩进 + 段文本）坐标系下产生，这里换算回原文章节坐标。
@@ -533,9 +533,7 @@ class _PagedReaderState extends State<PagedReader> {
       pageHeight: pageBodyHeight,
       paragraphSpacing: widget.paragraphSpacing,
     );
-    return revision == _paginationRevision
-        ? [for (final page in pages) page.startOffset]
-        : null;
+    return revision == _paginationRevision ? pages : null;
   }
 
   double _titleBlockHeight(double maxWidth, TextDirection textDirection) {
@@ -649,6 +647,7 @@ class _PagedReaderState extends State<PagedReader> {
       _paginationRevision++;
       _pageHeight = 0; // force recompute
       _pageWidth = 0;
+      _pages = const [];
       _pageOffsets = [];
       _currentPage = 0;
       _pageTurnOrigin = null;
@@ -838,8 +837,11 @@ class _PagedReaderState extends State<PagedReader> {
 
   Widget _buildPage(int index, int pageCount) {
     final start = _pageOffsets[index];
-    final end =
-        index < pageCount - 1 ? _pageOffsets[index + 1] : widget.content.length;
+    final end = index < _pages.length
+        ? _pages[index].endOffset.clamp(start, widget.content.length)
+        : (index < pageCount - 1
+            ? _pageOffsets[index + 1]
+            : widget.content.length);
     final pageText = widget.content.substring(start, end);
 
     return Padding(

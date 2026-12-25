@@ -187,40 +187,40 @@ class AppDatabase extends _$AppDatabase {
     // 老库的 chapters 可能还没有 content 列（正文缓存是 v4 才加的）。外部
     // 内容表的 rebuild 会直接去读这一列，缺列就是硬报错，所以先确认。
     if (!await _columnExists('chapters', 'content')) return;
-      // 第二张正文索引，只为中日韩子串搜索存在。
-      //
-      // chapters_fts 用默认的 unicode61 分词器，把连续汉字整段当成一个
-      // token，MATCH 永远匹配不到词中间的片段；trigram 分词器按三字滑窗
-      // 建索引，能把子串搜索变成索引查找，代价是索引体积可观。
-      //
-      // 它只做前置过滤，最终判定仍由 LIKE 负责：trigram 命中集是包含
-      // 子串的行的超集，交给 LIKE 收口就不会因为分词器的边界行为出错。
-      //
-      // 三字以下的查询用不了它（trigram 顾名思义要三个字符起），那种情况
-      // 退回全表扫描——两字中文词很常见，这个短板消不掉。
-      await customStatement('''
+    // 第二张正文索引，只为中日韩子串搜索存在。
+    //
+    // chapters_fts 用默认的 unicode61 分词器，把连续汉字整段当成一个
+    // token，MATCH 永远匹配不到词中间的片段；trigram 分词器按三字滑窗
+    // 建索引，能把子串搜索变成索引查找，代价是索引体积可观。
+    //
+    // 它只做前置过滤，最终判定仍由 LIKE 负责：trigram 命中集是包含
+    // 子串的行的超集，交给 LIKE 收口就不会因为分词器的边界行为出错。
+    //
+    // 三字以下的查询用不了它（trigram 顾名思义要三个字符起），那种情况
+    // 退回全表扫描——两字中文词很常见，这个短板消不掉。
+    await customStatement('''
         CREATE VIRTUAL TABLE IF NOT EXISTS chapters_trigram USING fts5(
           content, content='chapters', content_rowid='id',
           tokenize='trigram'
         );
       ''');
-      await customStatement(
-          "INSERT INTO chapters_trigram(chapters_trigram) VALUES('rebuild')");
-      await customStatement('''
+    await customStatement(
+        "INSERT INTO chapters_trigram(chapters_trigram) VALUES('rebuild')");
+    await customStatement('''
         CREATE TRIGGER IF NOT EXISTS chapters_tri_ai
         AFTER INSERT ON chapters BEGIN
           INSERT INTO chapters_trigram(rowid, content)
           VALUES (new.id, new.content);
         END;
       ''');
-      await customStatement('''
+    await customStatement('''
         CREATE TRIGGER IF NOT EXISTS chapters_tri_ad
         AFTER DELETE ON chapters BEGIN
           INSERT INTO chapters_trigram(chapters_trigram, rowid, content)
           VALUES ('delete', old.id, old.content);
         END;
       ''');
-      await customStatement('''
+    await customStatement('''
         CREATE TRIGGER IF NOT EXISTS chapters_tri_au
         AFTER UPDATE ON chapters BEGIN
           INSERT INTO chapters_trigram(chapters_trigram, rowid, content)
@@ -272,6 +272,8 @@ class AppDatabase extends _$AppDatabase {
     }
     await customStatement('VACUUM');
   }
+
+  Future<bool> hasChaptersTrigram() => _tableExists('chapters_trigram');
 
   Future<bool> _tableExists(String tableName) async {
     final rows = await customSelect(
@@ -691,20 +693,31 @@ class AppDatabase extends _$AppDatabase {
   // FTS path above is kept for space-delimited scripts where it works.
   // ---------------------------------------------------------------------
 
-  /// Builds `(colA LIKE ? OR colB LIKE ?) AND (…)` — every term must appear in
-  /// at least one column, matching the `AND` semantics of the FTS query
-  /// builder. Binds [columns] × [termCount] variables, in that nesting order.
-  static String _likeClause(List<String> columns, int termCount) {
-    final perTerm =
-        '(${columns.map((column) => "$column LIKE ? ESCAPE '\\'").join(' OR ')})';
+  /// Builds per-term AND conditions across [columns].
+  ///
+  /// 纯非 ASCII 查询（例如中文两字人名）不需要 ASCII 大小写折叠，改用
+  /// `instr(col, ?) > 0` 绕过 SQLite LIKE 的通配符状态机与逐字节大小写折叠；
+  /// 含 ASCII 字母的查询保持 `LIKE ? ESCAPE '\'` 以实现不区分大小写匹配。
+  static String _substringClause(
+    List<String> columns,
+    int termCount, {
+    required bool fold,
+  }) {
+    final perTerm = fold
+        ? '(${columns.map((column) => "$column LIKE ? ESCAPE '\\'").join(' OR ')})'
+        : '(${columns.map((column) => 'instr($column, ?) > 0').join(' OR ')})';
     return List.filled(termCount, perTerm).join(' AND ');
   }
 
-  static List<Variable> _likeVariables(List<String> terms, int columnCount) {
+  static List<Variable> _substringVariables(
+    List<String> terms,
+    int columnCount, {
+    required bool fold,
+  }) {
     return [
       for (final term in terms)
         for (var index = 0; index < columnCount; index++)
-          Variable.withString(_likePattern(term)),
+          Variable.withString(fold ? _likePattern(term) : term),
     ];
   }
 
@@ -744,15 +757,18 @@ class AppDatabase extends _$AppDatabase {
   }) async {
     if (terms.isEmpty) return const [];
     const columns = ['b.title', 'b.author', "COALESCE(b.description, '')"];
+    final fold = _needsCaseFolding(terms);
+    final titleRankExpr =
+        fold ? "b.title LIKE ? ESCAPE '\\'" : 'instr(b.title, ?) > 0';
     final results = await customSelect(
       '$_bookColumns FROM books b '
-      'WHERE ${_likeClause(columns, terms.length)} '
-      "ORDER BY CASE WHEN b.title LIKE ? ESCAPE '\\' THEN 0 ELSE 1 END, "
+      'WHERE ${_substringClause(columns, terms.length, fold: fold)} '
+      'ORDER BY CASE WHEN $titleRankExpr THEN 0 ELSE 1 END, '
       'b.updated_at DESC '
       'LIMIT ?',
       variables: [
-        ..._likeVariables(terms, columns.length),
-        Variable.withString(_likePattern(terms.first)),
+        ..._substringVariables(terms, columns.length, fold: fold),
+        Variable.withString(fold ? _likePattern(terms.first) : terms.first),
         Variable.withInt(limit),
       ],
       readsFrom: {books},
@@ -770,13 +786,14 @@ class AppDatabase extends _$AppDatabase {
       "COALESCE(n.selected_text, '')",
       "COALESCE(n.content, '')",
     ];
+    final fold = _needsCaseFolding(terms);
     final results = await customSelect(
       '$_noteColumns FROM notes n '
-      'WHERE ${_likeClause(columns, terms.length)} '
+      'WHERE ${_substringClause(columns, terms.length, fold: fold)} '
       'ORDER BY n.created_at DESC '
       'LIMIT ?',
       variables: [
-        ..._likeVariables(terms, columns.length),
+        ..._substringVariables(terms, columns.length, fold: fold),
         Variable.withInt(limit),
       ],
       readsFrom: {notes},
@@ -799,15 +816,15 @@ class AppDatabase extends _$AppDatabase {
     final anchor = terms.first;
     // lower() 每出现一次就复制一份整章正文，而 ORDER BY hit_count 要求所有
     // 命中行都算完才能 LIMIT——一次搜索的分配量是「命中章节数 x 正文长度」
-    // 的数倍。纯中日韩查询下这些折叠是空操作，直接省掉。
+    // 的数倍。纯中日韩查询下这些折叠是空操作，直接省掉并改用 instr()。
     //
     // length(lower(x)) 无条件写成 length(x)：ASCII 折叠不改变字符串长度。
     final fold = _needsCaseFolding(terms);
     final content = fold ? 'lower(c.content)' : 'c.content';
     final needle = fold ? 'lower(?)' : '?';
     // trigram 只做前置过滤，把全表扫描收窄成索引查找；命中集是含该子串的
-    // 行的超集，最终判定仍交给下面的 LIKE，所以分词器的边界行为不影响
-    // 结果正确性。没有够长的词时这里为空，退回原来的全表扫描。
+    // 行的超集，最终判定仍交给下面的子串校验，所以分词器的边界行为不影响
+    // 结果正确性。两字及以下查询绕过 trigram，但凭借 instr() 避免 LIKE 开销。
     final probe = _trigramProbe(terms);
     final trigramFilter = probe == null
         ? ''
@@ -824,15 +841,16 @@ class AppDatabase extends _$AppDatabase {
       'FROM chapters c JOIN books b ON c.book_id = b.id '
       "WHERE c.content IS NOT NULL AND c.content <> '' "
       '$trigramFilter'
-      'AND ${_likeClause(columns, terms.length)} '
+      'AND ${_substringClause(columns, terms.length, fold: fold)} '
       'ORDER BY hit_count DESC, c.sort_order '
       'LIMIT ?',
       variables: [
         Variable.withString(anchor),
         Variable.withString(anchor),
         Variable.withString(anchor),
-        if (probe != null) Variable.withString('"${probe.replaceAll('"', '""')}"'),
-        ..._likeVariables(terms, columns.length),
+        if (probe != null)
+          Variable.withString('"${probe.replaceAll('"', '""')}"'),
+        ..._substringVariables(terms, columns.length, fold: fold),
         Variable.withInt(limit),
       ],
       readsFrom: {chapters, books},

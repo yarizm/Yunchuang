@@ -254,17 +254,34 @@ class SearchCurrentBookTool implements AgentTool {
     int resultLimit,
     _ReadingBoundary boundary,
   ) async {
-    final escaped = _escapeLikePattern(query);
+    final fold = query.contains(RegExp('[A-Za-z]'));
+    final useTrigram = query.length >= 3 && await db.hasChaptersTrigram();
+    final trigramPhrase = '"${query.replaceAll('"', '""')}"';
+    final trigramFilter = useTrigram
+        ? 'AND c.id IN (SELECT rowid FROM chapters_trigram '
+            'WHERE chapters_trigram MATCH ?) '
+        : '';
+
+    final matchParam = fold ? '%${_escapeLikePattern(query)}%' : query;
+    final unscopedContent = fold ? 'lower(c.content)' : 'c.content';
+    final scopedContent = fold ? 'lower(content)' : 'content';
+    final needle = fold ? 'lower(?)' : '?';
+    final unscopedWhere =
+        fold ? "c.content LIKE ? ESCAPE '\\'" : 'instr(c.content, ?) > 0';
+    final scopedWhere =
+        fold ? "content LIKE ? ESCAPE '\\'" : 'instr(content, ?) > 0';
+
     final querySql = boundary.unrestricted
         ? 'SELECT c.id AS id, c.title AS title, c.content AS content, '
             'length(c.content) AS full_length, c.sort_order AS sort_order, '
             'b.format AS book_format, '
-            'CAST((length(lower(c.content)) - '
-            "length(replace(lower(c.content), lower(?), ''))) / length(?) AS INTEGER) "
+            'CAST((length(c.content) - '
+            "length(replace($unscopedContent, $needle, ''))) / length(?) AS INTEGER) "
             'AS hit_count FROM chapters c '
             'INNER JOIN books b ON b.id = c.book_id '
             'WHERE c.book_id = ? AND c.content IS NOT NULL '
-            "AND c.content LIKE ? ESCAPE '\\' "
+            '$trigramFilter'
+            'AND $unscopedWhere '
             'ORDER BY hit_count DESC, c.sort_order LIMIT ?'
         : 'WITH scoped_chapters AS ('
             'SELECT c.id, c.title, c.sort_order, b.format AS book_format, '
@@ -273,32 +290,35 @@ class SearchCurrentBookTool implements AgentTool {
             'substr(c.content, 1, CAST(length(c.content) * ? AS INTEGER)) '
             'ELSE c.content END AS content '
             'FROM chapters c INNER JOIN books b ON b.id = c.book_id '
-            'WHERE c.book_id = ? AND c.content IS NOT NULL AND '
-            '(c.sort_order < ? OR c.id = ?)'
+            'WHERE c.book_id = ? AND c.content IS NOT NULL '
+            '$trigramFilter'
+            'AND (c.sort_order < ? OR c.id = ?)'
             ') '
             'SELECT id, title, content, full_length, sort_order, book_format, '
-            'CAST((length(lower(content)) - '
-            "length(replace(lower(content), lower(?), ''))) / length(?) AS INTEGER) "
+            'CAST((length(content) - '
+            "length(replace($scopedContent, $needle, ''))) / length(?) AS INTEGER) "
             'AS hit_count FROM scoped_chapters '
-            "WHERE content LIKE ? ESCAPE '\\' "
+            'WHERE $scopedWhere '
             'ORDER BY hit_count DESC, sort_order LIMIT ?';
     final variables = boundary.unrestricted
         ? <Variable>[
             Variable.withString(query),
             Variable.withString(query),
             Variable.withInt(bookId),
-            Variable.withString('%$escaped%'),
+            if (useTrigram) Variable.withString(trigramPhrase),
+            Variable.withString(matchParam),
             Variable.withInt(resultLimit),
           ]
         : <Variable>[
             Variable.withInt(boundary.currentChapterId!),
             Variable.withReal(boundary.currentPosition),
             Variable.withInt(bookId),
+            if (useTrigram) Variable.withString(trigramPhrase),
             Variable.withInt(boundary.currentSortOrder!),
             Variable.withInt(boundary.currentChapterId!),
             Variable.withString(query),
             Variable.withString(query),
-            Variable.withString('%$escaped%'),
+            Variable.withString(matchParam),
             Variable.withInt(resultLimit),
           ];
     final rows = await db.customSelect(

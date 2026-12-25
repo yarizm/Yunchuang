@@ -376,7 +376,7 @@ void main() {
     );
 
     final firstUnit = harness.spoken.first;
-    final positionOnPage = firstPage.indexOf(firstUnit.substring(0, 6));
+    final positionOnPage = firstPage.indexOf(firstUnit.split('\n').first);
     expect(positionOnPage, greaterThan(firstPage.length * 0.25));
     expect(positionOnPage, lessThan(firstPage.length * 0.75));
 
