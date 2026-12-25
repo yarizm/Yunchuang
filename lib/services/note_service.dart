@@ -45,6 +45,7 @@ class NoteService {
   Future<int> createNote({
     required int bookId,
     int? chapterId,
+    String type = 'note',
     String? selectedText,
     String? content,
     int? pageNumber,
@@ -54,6 +55,7 @@ class NoteService {
     return _noteDao.insertNote(NotesCompanion(
       bookId: Value(bookId),
       chapterId: Value(chapterId),
+      type: Value(type),
       selectedText: Value(selectedText),
       content: Value(content),
       pageNumber: Value(pageNumber),
@@ -65,15 +67,23 @@ class NoteService {
   Future<void> updateNote({
     required int noteId,
     String? content,
+    String? type,
   }) async {
     final existing = await _noteDao.getNoteById(noteId);
     if (existing == null) return;
+    final nextContent = content ?? existing.content;
+    final nextType = type ??
+        (existing.type == 'highlight' &&
+                (nextContent?.trim().isNotEmpty ?? false)
+            ? 'note'
+            : existing.type);
     await _noteDao.updateNote(NotesCompanion(
       id: Value(noteId),
       bookId: Value(existing.bookId),
       chapterId: Value(existing.chapterId),
+      type: Value(nextType),
       selectedText: Value(existing.selectedText),
-      content: Value(content ?? existing.content),
+      content: Value(nextContent),
       pageNumber: Value(existing.pageNumber),
       positionStart: Value(existing.positionStart),
       positionEnd: Value(existing.positionEnd),

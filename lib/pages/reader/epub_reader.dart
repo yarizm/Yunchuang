@@ -1,15 +1,19 @@
-import '../../models/reading_defaults.dart';
 import 'dart:developer' as developer;
+import 'dart:typed_data';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+
 import '../../models/html_text_document.dart';
+import '../../models/reading_defaults.dart';
 import '../../models/tts_highlight.dart';
+import '../../utils/font_utils.dart';
 import '../../utils/html_to_textspan.dart';
 import '../../widgets/reader_context_menu.dart';
-import '../../utils/font_utils.dart';
 import 'format_reader.dart';
 import 'paragraph_layout.dart';
 import 'reader_highlights.dart';
+import 'reader_overlays.dart';
 import 'reader_scroll_controller.dart';
 
 class EpubReader extends FormatReader {
@@ -38,6 +42,9 @@ class EpubReader extends FormatReader {
   final int? locatorHighlightStart;
   final int? locatorHighlightEnd;
   final ValueChanged<HtmlTextLink>? onLinkTap;
+  final Future<Uint8List?> Function(String imageSrc)? imageLoader;
+  final List<ReaderAnnotation> annotations;
+  final ValueChanged<int>? onAnnotationTap;
 
   const EpubReader({
     super.key,
@@ -66,6 +73,9 @@ class EpubReader extends FormatReader {
     this.locatorHighlightStart,
     this.locatorHighlightEnd,
     this.onLinkTap,
+    this.imageLoader,
+    this.annotations = const [],
+    this.onAnnotationTap,
   });
 
   @override
@@ -86,28 +96,17 @@ class _EpubReaderState extends State<EpubReader> {
   List<_EpubChunk> _chunks = const [];
   List<ReaderTextRange> _chunkRanges = const [];
   List<TextHighlightLayer> _highlightLayers = const [];
+  List<ReaderAnnotationStyleLayer> _annotationLayers = const [];
+  final Map<int, TapGestureRecognizer> _annotationRecognizers = {};
   String _plainText = '';
   List<GestureRecognizer> _linkRecognizers = [];
-
-  /// Extract the plain text from rendered spans (for highlight alignment).
-  String _spansToPlainText(List<InlineSpan> spans) {
-    final buf = StringBuffer();
-    for (final span in spans) {
-      if (span is TextSpan) {
-        buf.write(span.text ?? '');
-        if (span.children != null) {
-          buf.write(_spansToPlainText(span.children!));
-        }
-      }
-    }
-    return buf.toString();
-  }
 
   List<InlineSpan> _highlightedSpans(_EpubChunk chunk) {
     return applyHighlightLayers(
       chunk.spans,
       chunk.startOffset,
       _highlightLayers,
+      annotations: _annotationLayers,
     );
   }
 
@@ -115,6 +114,11 @@ class _EpubReaderState extends State<EpubReader> {
   void initState() {
     super.initState();
     _rebuildSpans();
+    syncAnnotationRecognizers(
+      _annotationRecognizers,
+      widget.annotations,
+      widget.onAnnotationTap,
+    );
   }
 
   void _rebuildSpans() {
@@ -122,8 +126,9 @@ class _EpubReaderState extends State<EpubReader> {
     try {
       final previousRecognizers = _linkRecognizers;
       _linkRecognizers = [];
-      final spans = htmlToTextSpans(
-        widget.content,
+      final document = parseHtmlTextDocument(widget.content);
+      final spans = htmlDocumentToTextSpans(
+        document,
         baseFontSize: widget.fontSize,
         paragraphSpacing: 0,
         onLinkTap: widget.onLinkTap == null
@@ -131,8 +136,12 @@ class _EpubReaderState extends State<EpubReader> {
             : (link) => widget.onLinkTap?.call(link),
         recognizers: _linkRecognizers,
       );
-      _plainText = _spansToPlainText(spans);
-      _chunks = _splitSpansIntoChunks(spans);
+      _plainText = document.plainText;
+      _chunks = _splitDocumentIntoChunks(
+        document,
+        spans,
+        enableImageBlocks: widget.imageLoader != null,
+      );
       _chunkRanges = [
         for (final chunk in _chunks)
           (start: chunk.startOffset, end: chunk.endOffset),
@@ -147,12 +156,35 @@ class _EpubReaderState extends State<EpubReader> {
     }
   }
 
-  List<_EpubChunk> _splitSpansIntoChunks(List<InlineSpan> spans) {
+  List<_EpubChunk> _splitDocumentIntoChunks(
+    HtmlTextDocument document,
+    List<InlineSpan> spans, {
+    required bool enableImageBlocks,
+  }) {
     final pieces = <_StyledTextPiece>[];
-    _collectTextPieces(spans, pieces);
+    final count = document.segments.length < spans.length
+        ? document.segments.length
+        : spans.length;
+    for (var i = 0; i < count; i++) {
+      final segment = document.segments[i];
+      final span = spans[i];
+      if (span is! TextSpan) continue;
+      final text = span.text ?? '';
+      if (text.isEmpty) continue;
+      pieces.add(
+        _StyledTextPiece(
+          text,
+          span.style,
+          span.recognizer,
+          imageSrc: enableImageBlocks ? segment.imageSrc : null,
+          imageAlt: enableImageBlocks ? segment.imageAlt : null,
+        ),
+      );
+    }
+
     if (pieces.isEmpty) {
       return const [
-        _EpubChunk(0, [TextSpan(text: '')], '')
+        _EpubChunk(0, [TextSpan(text: '')], ''),
       ];
     }
 
@@ -175,17 +207,26 @@ class _EpubReaderState extends State<EpubReader> {
 
     void flush({bool paragraphBreakAfter = false}) {
       if (!chunkStarted) {
-        if (paragraphBreakAfter) nextChunkStartsParagraph = true;
+        if (paragraphBreakAfter) {
+          if (chunks.isNotEmpty &&
+              chunks.last.imageSrc != null &&
+              !chunks.last.paragraphBreakAfter) {
+            chunks[chunks.length - 1] = chunks.last.withParagraphBreakAfter();
+          }
+          nextChunkStartsParagraph = true;
+        }
         return;
       }
       if (chunkSpans.isNotEmpty || chunkText.isNotEmpty) {
-        chunks.add(_EpubChunk(
-          chunkStartOffset,
-          List<InlineSpan>.unmodifiable(chunkSpans),
-          chunkText.toString(),
-          startsParagraph: chunkStartsParagraph,
-          paragraphBreakAfter: paragraphBreakAfter,
-        ));
+        chunks.add(
+          _EpubChunk(
+            chunkStartOffset,
+            List<InlineSpan>.unmodifiable(chunkSpans),
+            chunkText.toString(),
+            startsParagraph: chunkStartsParagraph,
+            paragraphBreakAfter: paragraphBreakAfter,
+          ),
+        );
       }
       chunkSpans.clear();
       chunkText.clear();
@@ -223,6 +264,30 @@ class _EpubReaderState extends State<EpubReader> {
     }
 
     for (final piece in pieces) {
+      if (piece.imageSrc != null) {
+        flush();
+        chunks.add(
+          _EpubChunk(
+            offset,
+            List<InlineSpan>.unmodifiable([
+              TextSpan(
+                text: piece.text,
+                style: piece.style,
+                recognizer: piece.recognizer,
+              ),
+            ]),
+            piece.text,
+            startsParagraph: false,
+            paragraphBreakAfter: false,
+            imageSrc: piece.imageSrc,
+            imageAlt: piece.imageAlt,
+          ),
+        );
+        offset += piece.text.length;
+        nextChunkStartsParagraph = false;
+        continue;
+      }
+
       var segmentStart = 0;
       for (var index = 0; index < piece.text.length; index++) {
         if (piece.text.codeUnitAt(index) != 0x0A) continue;
@@ -248,36 +313,25 @@ class _EpubReaderState extends State<EpubReader> {
     flush();
     return chunks.isEmpty
         ? const [
-            _EpubChunk(0, [TextSpan(text: '')], '')
+            _EpubChunk(0, [TextSpan(text: '')], ''),
           ]
         : chunks;
-  }
-
-  void _collectTextPieces(
-    List<InlineSpan> spans,
-    List<_StyledTextPiece> pieces,
-  ) {
-    for (final span in spans) {
-      if (span is! TextSpan) continue;
-      final text = span.text ?? '';
-      if (text.isNotEmpty) {
-        pieces.add(
-          _StyledTextPiece(text, span.style, span.recognizer),
-        );
-      }
-      if (span.children != null) {
-        _collectTextPieces(span.children!, pieces);
-      }
-    }
   }
 
   @override
   void didUpdateWidget(EpubReader oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.content != widget.content ||
-        oldWidget.fontSize != widget.fontSize) {
+        oldWidget.fontSize != widget.fontSize ||
+        (oldWidget.onLinkTap == null) != (widget.onLinkTap == null) ||
+        (oldWidget.imageLoader == null) != (widget.imageLoader == null)) {
       _rebuildSpans();
     }
+    syncAnnotationRecognizers(
+      _annotationRecognizers,
+      widget.annotations,
+      widget.onAnnotationTap,
+    );
   }
 
   @override
@@ -306,6 +360,11 @@ class _EpubReaderState extends State<EpubReader> {
       tts: widget.ttsHighlight,
       locatorStart: widget.locatorHighlightStart,
       locatorEnd: widget.locatorHighlightEnd,
+    );
+    _annotationLayers = readerAnnotationLayers(
+      theme.colorScheme,
+      widget.annotations,
+      recognizers: _annotationRecognizers,
     );
     if (controller is ReaderScrollController) {
       controller.updateLayout(
@@ -342,6 +401,19 @@ class _EpubReaderState extends State<EpubReader> {
         }
 
         final chunk = _chunks[index - (showTitle ? 1 : 0)];
+        if (chunk.imageSrc != null && widget.imageLoader != null) {
+          return RepaintBoundary(
+            child: _EpubInlineImage(
+              imageSrc: chunk.imageSrc!,
+              altText: chunk.imageAlt,
+              loader: widget.imageLoader!,
+              fallbackStyle: baseStyle,
+              bottomSpacing:
+                  chunk.paragraphBreakAfter ? widget.paragraphSpacing : 12,
+            ),
+          );
+        }
+
         final indentPrefix = paragraphIndentPrefix(
           indentCount: widget.paragraphIndent,
           startsParagraph: chunk.startsParagraph,
@@ -367,17 +439,20 @@ class _EpubReaderState extends State<EpubReader> {
                   buttonItems: buildReaderContextMenuItems(
                     editableTextState: editableTextState,
                     leadingTextLength: indentPrefix.length,
-                    onHighlight: (text, start, end) =>
-                        widget.onHighlightAction?.call(
-                      text,
-                      chunk.startOffset + start,
-                      chunk.startOffset + end,
-                    ),
-                    onNote: (text, start, end) => widget.onNoteAction?.call(
-                      text,
-                      chunk.startOffset + start,
-                      chunk.startOffset + end,
-                    ),
+                    onHighlight: widget.onHighlightAction == null
+                        ? null
+                        : (text, start, end) => widget.onHighlightAction!(
+                              text,
+                              chunk.startOffset + start,
+                              chunk.startOffset + end,
+                            ),
+                    onNote: widget.onNoteAction == null
+                        ? null
+                        : (text, start, end) => widget.onNoteAction!(
+                              text,
+                              chunk.startOffset + start,
+                              chunk.startOffset + end,
+                            ),
                     onReadAloud: widget.onTtsAction == null
                         ? null
                         : (text, start, end) => widget.onTtsAction!(
@@ -395,10 +470,12 @@ class _EpubReaderState extends State<EpubReader> {
                     onReadPassage: widget.onReadPassageAction == null
                         ? null
                         : (text, start, end) => widget.onReadPassageAction!(
-                              text, chunk.startOffset + start, chunk.startOffset + end,
+                              text,
+                              chunk.startOffset + start,
+                              chunk.startOffset + end,
                             ),
                     onTranslate: widget.onTranslateAction,
-                    onAi: (text) => widget.onAiAction?.call(text),
+                    onAi: widget.onAiAction,
                   ),
                 );
               },
@@ -418,7 +495,111 @@ class _EpubReaderState extends State<EpubReader> {
     for (final recognizer in _linkRecognizers) {
       recognizer.dispose();
     }
+    disposeAnnotationRecognizers(_annotationRecognizers);
     super.dispose();
+  }
+}
+
+class _EpubInlineImage extends StatefulWidget {
+  final String imageSrc;
+  final String? altText;
+  final Future<Uint8List?> Function(String imageSrc) loader;
+  final TextStyle fallbackStyle;
+  final double bottomSpacing;
+
+  const _EpubInlineImage({
+    required this.imageSrc,
+    required this.altText,
+    required this.loader,
+    required this.fallbackStyle,
+    required this.bottomSpacing,
+  });
+
+  @override
+  State<_EpubInlineImage> createState() => _EpubInlineImageState();
+}
+
+class _EpubInlineImageState extends State<_EpubInlineImage> {
+  late Future<Uint8List?> _future;
+
+  @override
+  void initState() {
+    super.initState();
+    _future = widget.loader(widget.imageSrc);
+  }
+
+  @override
+  void didUpdateWidget(_EpubInlineImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageSrc != widget.imageSrc) {
+      _future = widget.loader(widget.imageSrc);
+    }
+  }
+
+  Widget _buildFallback() {
+    final label = widget.altText != null && widget.altText!.isNotEmpty
+        ? '[图片：${widget.altText}]'
+        : '[图片]';
+    return SelectableText(
+      label,
+      style: widget.fallbackStyle.copyWith(fontStyle: FontStyle.italic),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: EdgeInsets.only(bottom: widget.bottomSpacing),
+      child: FutureBuilder<Uint8List?>(
+        future: _future,
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.waiting) {
+            return const SizedBox(
+              height: 120,
+              child: Center(
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(strokeWidth: 2),
+                ),
+              ),
+            );
+          }
+          final bytes = snapshot.data;
+          if (bytes == null || bytes.isEmpty) {
+            return _buildFallback();
+          }
+          return Center(
+            child: GestureDetector(
+              key: ValueKey('epub-inline-image-${widget.imageSrc}'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () => ReaderOverlays.showImagePreview(
+                context,
+                bytes: bytes,
+                caption: widget.altText,
+              ),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                    minWidth: 48,
+                    minHeight: 48,
+                    maxHeight: MediaQuery.sizeOf(context).height * 0.62,
+                  ),
+                  child: Image.memory(
+                    bytes,
+                    fit: BoxFit.contain,
+                    gaplessPlayback: true,
+                    semanticLabel: widget.altText ?? '插图',
+                    errorBuilder: (context, _, __) => _buildFallback(),
+                  ),
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
   }
 }
 
@@ -428,6 +609,8 @@ class _EpubChunk {
   final String plainText;
   final bool startsParagraph;
   final bool paragraphBreakAfter;
+  final String? imageSrc;
+  final String? imageAlt;
 
   const _EpubChunk(
     this.startOffset,
@@ -435,15 +618,35 @@ class _EpubChunk {
     this.plainText, {
     this.startsParagraph = false,
     this.paragraphBreakAfter = false,
+    this.imageSrc,
+    this.imageAlt,
   });
 
   int get endOffset => startOffset + plainText.length;
+
+  _EpubChunk withParagraphBreakAfter() => _EpubChunk(
+        startOffset,
+        spans,
+        plainText,
+        startsParagraph: startsParagraph,
+        paragraphBreakAfter: true,
+        imageSrc: imageSrc,
+        imageAlt: imageAlt,
+      );
 }
 
 class _StyledTextPiece {
   final String text;
   final TextStyle? style;
   final GestureRecognizer? recognizer;
+  final String? imageSrc;
+  final String? imageAlt;
 
-  const _StyledTextPiece(this.text, this.style, this.recognizer);
+  const _StyledTextPiece(
+    this.text,
+    this.style,
+    this.recognizer, {
+    this.imageSrc,
+    this.imageAlt,
+  });
 }

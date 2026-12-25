@@ -1,4 +1,5 @@
 import '../../models/reading_defaults.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../../models/tts_highlight.dart';
 import '../../widgets/reader_context_menu.dart';
@@ -33,6 +34,8 @@ class TxtReader extends FormatReader {
   final void Function(String text, int start, int end)? onNoteAction;
   final int? locatorHighlightStart;
   final int? locatorHighlightEnd;
+  final List<ReaderAnnotation> annotations;
+  final ValueChanged<int>? onAnnotationTap;
 
   const TxtReader({
     super.key,
@@ -60,6 +63,8 @@ class TxtReader extends FormatReader {
     this.onNoteAction,
     this.locatorHighlightStart,
     this.locatorHighlightEnd,
+    this.annotations = const [],
+    this.onAnnotationTap,
   });
 
   @override
@@ -77,6 +82,8 @@ class _TxtReaderState extends State<TxtReader> {
   List<_TextChunk> _chunks = const [];
   List<ReaderTextRange> _chunkRanges = const [];
   List<TextHighlightLayer> _highlightLayers = const [];
+  List<ReaderAnnotationStyleLayer> _annotationLayers = const [];
+  final Map<int, TapGestureRecognizer> _annotationRecognizers = {};
   String _selectedText = '';
   int _selectionStart = -1;
   int _selectionEnd = -1;
@@ -85,6 +92,11 @@ class _TxtReaderState extends State<TxtReader> {
   void initState() {
     super.initState();
     _setChunks(_splitIntoChunks(widget.content));
+    syncAnnotationRecognizers(
+      _annotationRecognizers,
+      widget.annotations,
+      widget.onAnnotationTap,
+    );
   }
 
   @override
@@ -93,6 +105,17 @@ class _TxtReaderState extends State<TxtReader> {
     if (oldWidget.content != widget.content) {
       _setChunks(_splitIntoChunks(widget.content));
     }
+    syncAnnotationRecognizers(
+      _annotationRecognizers,
+      widget.annotations,
+      widget.onAnnotationTap,
+    );
+  }
+
+  @override
+  void dispose() {
+    disposeAnnotationRecognizers(_annotationRecognizers);
+    super.dispose();
   }
 
   void _setChunks(List<_TextChunk> chunks) {
@@ -249,7 +272,9 @@ class _TxtReaderState extends State<TxtReader> {
             onReadPassage: widget.onReadPassageAction == null
                 ? null
                 : (text, start, end) => widget.onReadPassageAction!(
-                      text, paragraph.startOffset + start, paragraph.startOffset + end,
+                      text,
+                      paragraph.startOffset + start,
+                      paragraph.startOffset + end,
                     ),
             onTranslate: widget.onTranslateAction,
             onAi: widget.onAiAction,
@@ -264,6 +289,7 @@ class _TxtReaderState extends State<TxtReader> {
       [TextSpan(text: paragraph.text)],
       paragraph.startOffset,
       _highlightLayers,
+      annotations: _annotationLayers,
     );
   }
 
@@ -297,11 +323,17 @@ class _TxtReaderState extends State<TxtReader> {
         widget.chapterTitle != '全文';
     final topPadding =
         MediaQuery.paddingOf(context).top + widget.topContentPadding;
+    final colorScheme = Theme.of(context).colorScheme;
     _highlightLayers = readerHighlightLayers(
-      Theme.of(context).colorScheme,
+      colorScheme,
       tts: widget.ttsHighlight,
       locatorStart: widget.locatorHighlightStart,
       locatorEnd: widget.locatorHighlightEnd,
+    );
+    _annotationLayers = readerAnnotationLayers(
+      colorScheme,
+      widget.annotations,
+      recognizers: _annotationRecognizers,
     );
     final controller = widget.scrollController;
     if (controller is ReaderScrollController) {
@@ -392,7 +424,9 @@ class _TxtReaderState extends State<TxtReader> {
                 tooltip: '查前文',
                 onPressed: () {
                   widget.onReadPassageAction!(
-                    _selectedText, _selectionStart, _selectionEnd,
+                    _selectedText,
+                    _selectionStart,
+                    _selectionEnd,
                   );
                   setState(() => _selectedText = '');
                 },

@@ -33,9 +33,26 @@ class FlutterTextMeasurer implements TextMeasurer {
     StrutStyle? strutStyle,
   }) {
     if (text.isEmpty) return const [];
+    return layoutSpan(
+      span: TextSpan(text: text, style: style),
+      maxWidth: maxWidth,
+      direction: direction,
+      strutStyle: strutStyle,
+    );
+  }
+
+  List<LineBox> layoutSpan({
+    required InlineSpan span,
+    required double maxWidth,
+    required TextDirection direction,
+    StrutStyle? strutStyle,
+  }) {
+    if (span.toPlainText(includeSemanticsLabels: false).isEmpty) {
+      return const [];
+    }
 
     final painter = TextPainter(
-      text: TextSpan(text: text, style: style),
+      text: span,
       textDirection: direction,
       strutStyle: strutStyle,
     )..layout(maxWidth: maxWidth);

@@ -5,7 +5,9 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../models/html_text_document.dart';
 import '../../models/tts_highlight.dart';
+import '../../utils/html_to_textspan.dart';
 import '../../widgets/reader_context_menu.dart';
 import '../../utils/font_utils.dart';
 import '../../typography/typesetter.dart';
@@ -48,6 +50,13 @@ class PagedReader extends FormatReader {
 
   /// 听书正在读的位置。不在当前页时自动翻过去。
   final TtsHighlight? ttsHighlight;
+  final List<ReaderAnnotation> annotations;
+  final ValueChanged<int>? onAnnotationTap;
+
+  /// EPUB 章节原始 HTML。提供后保留加粗、斜体、标题字号与可点击脚注/插图，且字符偏移与 [content] 完全对齐。
+  final String? htmlContent;
+  final ValueChanged<HtmlTextLink>? onLinkTap;
+  final ValueChanged<String>? onImageTap;
 
   const PagedReader({
     super.key,
@@ -81,6 +90,11 @@ class PagedReader extends FormatReader {
     this.locatorHighlightStart,
     this.locatorHighlightEnd,
     this.ttsHighlight,
+    this.annotations = const [],
+    this.onAnnotationTap,
+    this.htmlContent,
+    this.onLinkTap,
+    this.onImageTap,
   });
 
   @override
@@ -143,6 +157,10 @@ class _PagedReaderState extends State<PagedReader> {
         _turnPageBy(-1),
   };
   List<TextHighlightLayer> _highlightLayers = const [];
+  List<ReaderAnnotationStyleLayer> _annotationLayers = const [];
+  final Map<int, TapGestureRecognizer> _annotationRecognizers = {};
+  List<({int start, int end, TextSpan span})> _indexedRichSpans = const [];
+  List<GestureRecognizer> _linkRecognizers = [];
 
   bool _isComputingPages = false;
   int _paginationRevision = 0;
@@ -164,6 +182,112 @@ class _PagedReaderState extends State<PagedReader> {
   void initState() {
     super.initState();
     _pageController = PageController();
+    _rebuildRichSpans();
+    syncAnnotationRecognizers(
+      _annotationRecognizers,
+      widget.annotations,
+      widget.onAnnotationTap,
+    );
+  }
+
+  void _rebuildRichSpans() {
+    final previousRecognizers = _linkRecognizers;
+    _linkRecognizers = [];
+    void disposePrevious() {
+      if (previousRecognizers.isEmpty) return;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        for (final recognizer in previousRecognizers) {
+          recognizer.dispose();
+        }
+      });
+    }
+
+    final html = widget.htmlContent;
+    if (html == null || html.isEmpty) {
+      _indexedRichSpans = const [];
+      disposePrevious();
+      return;
+    }
+
+    final spans = htmlToTextSpans(
+      html,
+      baseFontSize: widget.fontSize,
+      paragraphSpacing: 0,
+      onLinkTap: widget.onLinkTap == null
+          ? null
+          : (link) => widget.onLinkTap?.call(link),
+      onImageTap: widget.onImageTap == null
+          ? null
+          : (src) => widget.onImageTap?.call(src),
+      recognizers: _linkRecognizers,
+    );
+
+    final indexed = <({int start, int end, TextSpan span})>[];
+    final plainBuffer = StringBuffer();
+    var cursor = 0;
+    for (final span in spans) {
+      if (span is! TextSpan) continue;
+      final text = span.text ?? '';
+      if (text.isEmpty) continue;
+      plainBuffer.write(text);
+      final end = cursor + text.length;
+      indexed.add((start: cursor, end: end, span: span));
+      cursor = end;
+    }
+
+    if (plainBuffer.toString() != widget.content) {
+      _indexedRichSpans = const [];
+      for (final recognizer in _linkRecognizers) {
+        recognizer.dispose();
+      }
+      _linkRecognizers = [];
+      disposePrevious();
+      return;
+    }
+
+    _indexedRichSpans = List.unmodifiable(indexed);
+    disposePrevious();
+  }
+
+  List<InlineSpan> _sliceBaseSpans(
+    int rangeStart,
+    int rangeEnd,
+    String fallbackText,
+  ) {
+    if (_indexedRichSpans.isEmpty || rangeEnd <= rangeStart) {
+      return [TextSpan(text: fallbackText)];
+    }
+    var low = 0;
+    var high = _indexedRichSpans.length;
+    while (low < high) {
+      final mid = (low + high) >> 1;
+      if (_indexedRichSpans[mid].end <= rangeStart) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    final result = <InlineSpan>[];
+    for (var i = low; i < _indexedRichSpans.length; i++) {
+      final entry = _indexedRichSpans[i];
+      if (entry.start >= rangeEnd) break;
+      final text = entry.span.text!;
+      final localStart = math.max(0, rangeStart - entry.start);
+      final localEnd = math.min(text.length, rangeEnd - entry.start);
+      if (localEnd <= localStart) continue;
+      if (localStart == 0 && localEnd == text.length) {
+        result.add(entry.span);
+      } else {
+        result.add(
+          TextSpan(
+            text: text.substring(localStart, localEnd),
+            style: entry.span.style,
+            recognizer: entry.span.recognizer,
+          ),
+        );
+      }
+    }
+    return result.isEmpty ? [TextSpan(text: fallbackText)] : result;
   }
 
   @override
@@ -348,15 +472,34 @@ class _PagedReaderState extends State<PagedReader> {
             isLogicalParagraphStart(widget.content, paragraph.start),
         paragraphText: paragraphText,
       );
-      final measureKey = '$indentPrefix$paragraphText';
+      final isRich = _indexedRichSpans.isNotEmpty;
+      final measureKey = isRich
+          ? 'rich:${paragraph.start}:$indentPrefix'
+          : '$indentPrefix$paragraphText';
       var paragraphLines = _paragraphLineCache[measureKey];
       if (paragraphLines == null) {
-        final measured = measurer.layout(
-          text: measureKey,
-          style: _bodyStyle,
-          maxWidth: bodyWidth,
-          direction: textDirection,
-        );
+        final measured = isRich
+            ? measurer.layoutSpan(
+                span: TextSpan(
+                  style: _bodyStyle,
+                  children: [
+                    if (indentPrefix.isNotEmpty) TextSpan(text: indentPrefix),
+                    ..._sliceBaseSpans(
+                      paragraph.start,
+                      paragraph.end,
+                      paragraphText,
+                    ),
+                  ],
+                ),
+                maxWidth: bodyWidth,
+                direction: textDirection,
+              )
+            : measurer.layout(
+                text: measureKey,
+                style: _bodyStyle,
+                maxWidth: bodyWidth,
+                direction: textDirection,
+              );
         final indentLength = indentPrefix.length;
         paragraphLines = [
           for (final line in measured)
@@ -480,6 +623,14 @@ class _PagedReaderState extends State<PagedReader> {
   @override
   void didUpdateWidget(PagedReader oldWidget) {
     super.didUpdateWidget(oldWidget);
+    final richChanged = oldWidget.htmlContent != widget.htmlContent ||
+        oldWidget.content != widget.content ||
+        oldWidget.fontSize != widget.fontSize ||
+        (oldWidget.onLinkTap == null) != (widget.onLinkTap == null) ||
+        (oldWidget.onImageTap == null) != (widget.onImageTap == null);
+    if (richChanged) {
+      _rebuildRichSpans();
+    }
     final layoutChanged = oldWidget.fontSize != widget.fontSize ||
         oldWidget.lineHeight != widget.lineHeight ||
         oldWidget.margin != widget.margin ||
@@ -492,7 +643,8 @@ class _PagedReaderState extends State<PagedReader> {
         oldWidget.paragraphIndent != widget.paragraphIndent ||
         oldWidget.topContentPadding != widget.topContentPadding ||
         oldWidget.chapterTitle != widget.chapterTitle ||
-        oldWidget.content != widget.content;
+        oldWidget.content != widget.content ||
+        oldWidget.htmlContent != widget.htmlContent;
     if (layoutChanged) {
       _paginationRevision++;
       _pageHeight = 0; // force recompute
@@ -518,11 +670,20 @@ class _PagedReaderState extends State<PagedReader> {
     if (oldWidget.ttsHighlight != widget.ttsHighlight) {
       _scheduleTtsPageTurn();
     }
+    syncAnnotationRecognizers(
+      _annotationRecognizers,
+      widget.annotations,
+      widget.onAnnotationTap,
+    );
   }
 
   @override
   void dispose() {
     _cancelChapterBoundaryRequest();
+    disposeAnnotationRecognizers(_annotationRecognizers);
+    for (final recognizer in _linkRecognizers) {
+      recognizer.dispose();
+    }
     _pageController.dispose();
     super.dispose();
   }
@@ -751,17 +912,20 @@ class _PagedReaderState extends State<PagedReader> {
                       buttonItems: buildReaderContextMenuItems(
                         editableTextState: editableTextState,
                         leadingTextLength: indentPrefix.length,
-                        onHighlight: (t, s, e) =>
-                            widget.onHighlightAction?.call(
-                          t,
-                          paragraphStart + s,
-                          paragraphStart + e,
-                        ),
-                        onNote: (t, s, e) => widget.onNoteAction?.call(
-                          t,
-                          paragraphStart + s,
-                          paragraphStart + e,
-                        ),
+                        onHighlight: widget.onHighlightAction == null
+                            ? null
+                            : (t, s, e) => widget.onHighlightAction!(
+                                  t,
+                                  paragraphStart + s,
+                                  paragraphStart + e,
+                                ),
+                        onNote: widget.onNoteAction == null
+                            ? null
+                            : (t, s, e) => widget.onNoteAction!(
+                                  t,
+                                  paragraphStart + s,
+                                  paragraphStart + e,
+                                ),
                         onReadAloud: widget.onTtsAction == null
                             ? null
                             : (t, s, e) => widget.onTtsAction!(
@@ -779,10 +943,12 @@ class _PagedReaderState extends State<PagedReader> {
                         onReadPassage: widget.onReadPassageAction == null
                             ? null
                             : (text, start, end) => widget.onReadPassageAction!(
-                                  text, paragraphStart + start, paragraphStart + end,
+                                  text,
+                                  paragraphStart + start,
+                                  paragraphStart + end,
                                 ),
                         onTranslate: widget.onTranslateAction,
-                        onAi: (t) => widget.onAiAction?.call(t),
+                        onAi: widget.onAiAction,
                       ),
                     );
                   },
@@ -795,10 +961,14 @@ class _PagedReaderState extends State<PagedReader> {
   }
 
   List<InlineSpan> _highlightedSpans(String text, int globalStart) {
+    final baseSpans = _indexedRichSpans.isEmpty
+        ? <InlineSpan>[TextSpan(text: text)]
+        : _sliceBaseSpans(globalStart, globalStart + text.length, text);
     return applyHighlightLayers(
-      [TextSpan(text: text)],
+      baseSpans,
       globalStart,
       _highlightLayers,
+      annotations: _annotationLayers,
     );
   }
 
@@ -901,11 +1071,17 @@ class _PagedReaderState extends State<PagedReader> {
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     _highlightLayers = readerHighlightLayers(
-      Theme.of(context).colorScheme,
+      colorScheme,
       tts: widget.ttsHighlight,
       locatorStart: widget.locatorHighlightStart,
       locatorEnd: widget.locatorHighlightEnd,
+    );
+    _annotationLayers = readerAnnotationLayers(
+      colorScheme,
+      widget.annotations,
+      recognizers: _annotationRecognizers,
     );
     return LayoutBuilder(
       builder: (context, constraints) {

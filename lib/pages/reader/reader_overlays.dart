@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 
 import '../../database/app_database.dart';
@@ -131,6 +133,67 @@ class ReaderOverlays {
       },
     );
     return openInText ?? false;
+  }
+
+  static Future<void> showImagePreview(
+    BuildContext context, {
+    required Uint8List bytes,
+    String? caption,
+  }) {
+    return showDialog<void>(
+      context: context,
+      barrierColor: Colors.black.withValues(alpha: 0.88),
+      builder: (dialogContext) {
+        return Scaffold(
+          backgroundColor: Colors.transparent,
+          body: SafeArea(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                InteractiveViewer(
+                  minScale: 0.8,
+                  maxScale: 5.0,
+                  child: Center(
+                    child: Padding(
+                      padding: const EdgeInsets.all(16),
+                      child: Image.memory(
+                        bytes,
+                        fit: BoxFit.contain,
+                        gaplessPlayback: true,
+                      ),
+                    ),
+                  ),
+                ),
+                if (caption != null && caption.trim().isNotEmpty)
+                  Positioned(
+                    left: 20,
+                    right: 20,
+                    bottom: 20,
+                    child: Text(
+                      caption.trim(),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white70,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ),
+                Positioned(
+                  top: 8,
+                  right: 12,
+                  child: IconButton.filledTonal(
+                    key: const Key('epub-image-preview-close'),
+                    tooltip: '关闭预览',
+                    onPressed: () => Navigator.of(dialogContext).pop(),
+                    icon: const Icon(Icons.close_rounded),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
   }
 
   static void showAiPanel(
@@ -298,7 +361,7 @@ class ReaderOverlays {
     return (bestIndex / content.length).clamp(0.0, 1.0).toDouble();
   }
 
-  static void handleNote(
+  static Future<int> handleNote(
     BuildContext context, {
     required int bookId,
     required Chapter chapter,
@@ -306,24 +369,28 @@ class ReaderOverlays {
     required int start,
     required int end,
     required dynamic noteService, // Passed from provider
+    VoidCallback? onCreated,
   }) async {
-    final noteId = await noteService.createNote(
+    final int noteId = await noteService.createNote(
       bookId: bookId,
       chapterId: chapter.id,
+      type: 'note',
       selectedText: text,
       content: '',
       positionStart: start,
       positionEnd: end,
     );
+    onCreated?.call();
 
     if (context.mounted) {
-      Navigator.of(context, rootNavigator: true).push(
+      await Navigator.of(context, rootNavigator: true).push<void>(
         GlassPageRoute(builder: (_) => NoteEditor(noteId: noteId)),
       );
     }
+    return noteId;
   }
 
-  static void handleHighlight(
+  static Future<int> handleHighlight(
     BuildContext context, {
     required int bookId,
     required Chapter chapter,
@@ -332,11 +399,12 @@ class ReaderOverlays {
     required int end,
     required dynamic noteService,
   }) async {
-    await noteService.createNote(
+    final int noteId = await noteService.createNote(
       bookId: bookId,
       chapterId: chapter.id,
+      type: 'highlight',
       selectedText: text,
-      content: '', // highlight without note content
+      content: '',
       positionStart: start,
       positionEnd: end,
     );
@@ -348,6 +416,140 @@ class ReaderOverlays {
           duration: Duration(seconds: 2),
         ),
       );
+    }
+    return noteId;
+  }
+
+  static Future<void> showAnnotationSheet(
+    BuildContext context, {
+    required Note note,
+    required Future<void> Function() onEdit,
+    required Future<void> Function() onDelete,
+  }) async {
+    final hasCommentary = note.content?.trim().isNotEmpty ?? false;
+    final isPlainHighlight = note.type == 'highlight' && !hasCommentary;
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        final quote = note.selectedText?.trim();
+        return SafeArea(
+          top: false,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.65,
+            ),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          isPlainHighlight ? '划线' : '笔记',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                      IconButton(
+                        tooltip: '关闭',
+                        onPressed: () => Navigator.of(sheetContext).pop(),
+                        icon: const Icon(Icons.close_rounded),
+                      ),
+                    ],
+                  ),
+                  if (quote != null && quote.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(12),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(12),
+                              ),
+                              child: SelectableText(
+                                quote,
+                                style: theme.textTheme.bodyMedium?.copyWith(
+                                  fontStyle: FontStyle.italic,
+                                  height: 1.6,
+                                ),
+                              ),
+                            ),
+                            if (hasCommentary) ...[
+                              const SizedBox(height: 12),
+                              SelectableText(
+                                note.content!.trim(),
+                                style: theme.textTheme.bodyLarge?.copyWith(
+                                  height: 1.6,
+                                ),
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ] else if (hasCommentary) ...[
+                    const SizedBox(height: 8),
+                    Flexible(
+                      child: SingleChildScrollView(
+                        child: SelectableText(
+                          note.content!.trim(),
+                          style: theme.textTheme.bodyLarge?.copyWith(
+                            height: 1.6,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      TextButton.icon(
+                        key: const Key('reader-annotation-delete'),
+                        onPressed: () =>
+                            Navigator.of(sheetContext).pop('delete'),
+                        icon: Icon(
+                          Icons.delete_outline_rounded,
+                          size: 18,
+                          color: theme.colorScheme.error,
+                        ),
+                        label: Text(
+                          isPlainHighlight ? '删除划线' : '删除笔记',
+                          style: TextStyle(color: theme.colorScheme.error),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonalIcon(
+                        key: const Key('reader-annotation-edit'),
+                        onPressed: () => Navigator.of(sheetContext).pop('edit'),
+                        icon: const Icon(Icons.edit_note_rounded, size: 18),
+                        label: Text(hasCommentary ? '编辑笔记' : '写批注'),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+    if (action == 'delete') {
+      await onDelete();
+    } else if (action == 'edit') {
+      await onEdit();
     }
   }
 }

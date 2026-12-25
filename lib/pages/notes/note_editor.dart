@@ -92,6 +92,7 @@ class _NoteEditorState extends ConsumerState<NoteEditor> {
         note.id,
         _selectedTags.map((t) => t.id).toList(),
       );
+      ref.invalidate(notesForBookProvider(note.bookId));
       ref.invalidate(allNotesProvider);
       ref.invalidate(allTagsProvider);
       if (!mounted) return;
@@ -137,6 +138,7 @@ class _NoteEditorState extends ConsumerState<NoteEditor> {
     setState(() => _busy = true);
     try {
       await ref.read(noteServiceProvider).deleteNote(note.id);
+      ref.invalidate(notesForBookProvider(note.bookId));
       ref.invalidate(allNotesProvider);
       ref.invalidate(allTagsProvider);
       if (!mounted) return;
@@ -345,9 +347,7 @@ class _NoteEditorState extends ConsumerState<NoteEditor> {
             Text('标签', style: Theme.of(context).textTheme.labelLarge),
             const SizedBox(height: 8),
             Text(
-              _allTags.isEmpty
-                  ? '还没有标签。新建后可以在笔记列表里按标签筛选。'
-                  : '点按选择，长按删除标签。',
+              _allTags.isEmpty ? '还没有标签。新建后可以在笔记列表里按标签筛选。' : '点按选择，长按删除标签。',
               style: Theme.of(context).textTheme.bodySmall?.copyWith(
                     color: Theme.of(context).colorScheme.onSurfaceVariant,
                   ),

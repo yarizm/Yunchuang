@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:developer' as developer;
+import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
@@ -34,6 +35,7 @@ import 'immersive_reader_shell.dart';
 import 'reader_toolbar.dart';
 import 'quick_settings_panel.dart';
 import 'format_reader.dart';
+import '../notes/note_editor.dart';
 import '../settings/translation_settings_page.dart';
 import '../../widgets/tts_mini_player.dart';
 import '../../widgets/translation_sheet.dart';
@@ -47,6 +49,7 @@ import 'pdf_reader.dart';
 import 'reader_controller.dart';
 import 'read_passage_sheet.dart';
 import 'reader_data_loader.dart';
+import 'reader_highlights.dart';
 import 'reader_navigation_history.dart';
 import 'reader_overlays.dart';
 import 'reader_scroll_controller.dart';
@@ -111,6 +114,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   Timer? _ttsCheckpointTimer;
   bool _ttsCheckpointPromptShown = false;
   Future<List<String?>>? _epubChapterFileNames;
+  final Map<String, Future<Uint8List?>> _epubImageCache = {};
   late final ReaderController _readerController;
   late final ProgressDao _progressDao;
   late final TtsMediaSession? _ttsMediaSession;
@@ -180,6 +184,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       final dataLoader = ref.read(readerDataLoaderProvider);
       final bookReadingSettingsReady =
           ref.read(bookReadingSettingsProvider(widget.bookId).future);
+      final bookNotesReady =
+          ref.read(notesForBookProvider(widget.bookId).future);
       final readerData = await dataLoader.loadBook(
         widget.bookId,
         targetChapterId: initialLocator?.chapterId ?? widget.targetChapterId,
@@ -199,6 +205,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         return;
       }
       await bookReadingSettingsReady;
+      await bookNotesReady;
 
       timeline.instant('chapter_decode');
 
@@ -757,6 +764,48 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       _chapterContents[chapterIndex] = content;
     }
     return content;
+  }
+
+  Future<Uint8List?> _loadEpubImageForChapter(
+    int chapterIndex,
+    String imageSrc,
+  ) {
+    final book = _book;
+    if (book == null || book.format != 'epub' || book.filePath.isEmpty) {
+      return Future.value(null);
+    }
+    final cacheKey = '$chapterIndex::$imageSrc';
+    if (_epubImageCache.length >= 64 &&
+        !_epubImageCache.containsKey(cacheKey)) {
+      _epubImageCache.remove(_epubImageCache.keys.first);
+    }
+    return _epubImageCache.putIfAbsent(cacheKey, () async {
+      try {
+        _epubChapterFileNames ??=
+            EpubParser.readChapterFileNames(book.filePath);
+        final fileNames = await _epubChapterFileNames!;
+        final chapterFile = chapterIndex >= 0 && chapterIndex < fileNames.length
+            ? fileNames[chapterIndex]
+            : null;
+        return await EpubParser.loadImageBytes(
+          book.filePath,
+          chapterFileName: chapterFile,
+          imageSrc: imageSrc,
+        );
+      } catch (_) {
+        return null;
+      }
+    });
+  }
+
+  Future<void> _previewEpubImage(int chapterIndex, String imageSrc) async {
+    final bytes = await _loadEpubImageForChapter(chapterIndex, imageSrc);
+    if (!mounted) return;
+    if (bytes == null || bytes.isEmpty) {
+      _showReaderMessage('无法加载这张插图。');
+      return;
+    }
+    await ReaderOverlays.showImagePreview(context, bytes: bytes);
   }
 
   void _showReaderMessage(String message) {
@@ -1453,8 +1502,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     final bookId = widget.bookId;
     final lastChapter = chapters.last;
     final search = ReadPassageSearch(bookId: bookId, query: term);
-    await for (final chapter in
-        _passageChapters(chapters.sublist(0, chapters.length - 1))) {
+    await for (final chapter
+        in _passageChapters(chapters.sublist(0, chapters.length - 1))) {
       search.add(chapter);
     }
     search.add(
@@ -1477,12 +1526,17 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             (start == null || selected == null
                 ? null
                 : start + selected.length);
-        if (start == null || end == null || start < 0 || end <= start ||
+        if (start == null ||
+            end == null ||
+            start < 0 ||
+            end <= start ||
             end > readEnd) {
           continue;
         }
-        if (selected != null && selected.isNotEmpty &&
-            selectedChapterText.substring(start, end).trim() != selected.trim()) {
+        if (selected != null &&
+            selected.isNotEmpty &&
+            selectedChapterText.substring(start, end).trim() !=
+                selected.trim()) {
           continue;
         }
       }
@@ -1520,7 +1574,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   }
 
   Future<void> _openReadPassage(
-    String selectedText, int startOffset, int endOffset,
+    String selectedText,
+    int startOffset,
+    int endOffset,
   ) async {
     final term = selectedText.trim();
     if (term.isEmpty) return;
@@ -1530,20 +1586,27 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     }
 
     final index = _controller.currentChapterIndex;
-    if (index < 0 || index >= _chapters.length ||
+    if (index < 0 ||
+        index >= _chapters.length ||
         index >= _chapterContents.length) {
       return;
     }
     final text = _readableText(_chapterContents[index]);
     // 不用章内百分比猜边界，也不在后文里猜同名词的出现位置。
-    if (startOffset < 0 || endOffset <= startOffset || endOffset > text.length ||
+    if (startOffset < 0 ||
+        endOffset <= startOffset ||
+        endOffset > text.length ||
         text.substring(startOffset, endOffset) != selectedText) {
       _showReaderMessage('无法确认选区在正文中的位置，请重新选择。');
       return;
     }
-    final cutoff = endOffset - (selectedText.length - selectedText.trimRight().length);
+    final cutoff =
+        endOffset - (selectedText.length - selectedText.trimRight().length);
     final results = _searchReadPassages(
-      term, _chapters.sublist(0, index + 1), text, cutoff,
+      term,
+      _chapters.sublist(0, index + 1),
+      text,
+      cutoff,
     );
     final locator = await showModalBottomSheet<ReaderLocator>(
       context: context,
@@ -1566,9 +1629,10 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         );
     if (locator.bookId != widget.bookId) return;
     if (_chapters.any((chapter) => chapter.id == locator.chapterId) ||
-        (_book?.format == 'pdf' && locator.pageNumber != null &&
-          locator.pageNumber! >= 0 &&
-          locator.pageNumber! < _chapters.length)) {
+        (_book?.format == 'pdf' &&
+            locator.pageNumber != null &&
+            locator.pageNumber! >= 0 &&
+            locator.pageNumber! < _chapters.length)) {
       await _applyLocator(locator, recordHistory: true);
       return;
     }
@@ -1578,7 +1642,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       try {
         final note = await ref.read(noteDaoProvider).getNoteById(noteId);
         if (!mounted) return;
-        if (note != null && note.bookId == widget.bookId &&
+        if (note != null &&
+            note.bookId == widget.bookId &&
             _chapters.any((chapter) => chapter.id == note.chapterId)) {
           final bookmark = note.type == 'bookmark';
           final position = note.positionStart;
@@ -1600,7 +1665,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         }
       } catch (error, stackTrace) {
         developer.log('Unable to recover a previous note source',
-          error: error, stackTrace: stackTrace);
+            error: error, stackTrace: stackTrace);
       }
     }
 
@@ -1611,7 +1676,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         (locator.contextAfter?.trim().length ?? 0) >= 4;
     final exact = anchor != null && (anchor.length >= 12 || hasContext)
         ? anchor
-        : excerptAnchor.length >= 8 ? excerptAnchor : '';
+        : excerptAnchor.length >= 8
+            ? excerptAnchor
+            : '';
     final usesAnchor = exact == anchor;
     final search = StalePassageSearch(
       bookId: widget.bookId,
@@ -1620,7 +1687,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       contextAfter: usesAnchor ? locator.contextAfter : null,
       contextHash: usesAnchor ? locator.contextHash : null,
     );
-    if (reference.type == 'chapter' && exact.isNotEmpty &&
+    if (reference.type == 'chapter' &&
+        exact.isNotEmpty &&
         _book?.format != 'pdf') {
       var completed = false;
       try {
@@ -1631,7 +1699,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         completed = true;
       } catch (error, stackTrace) {
         developer.log('Unable to recover a previous AI source',
-          error: error, stackTrace: stackTrace);
+            error: error, stackTrace: stackTrace);
       }
       if (!mounted) return;
       final target = completed ? search.result : null;
@@ -1779,10 +1847,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     );
   }
 
-  // ignore: unused_element
-  void _handleHighlight(String text, int start, int end) async {
-    if (_chapters.isEmpty) return;
-    ReaderOverlays.handleHighlight(
+  void _invalidateNoteProviders() {
+    ref.invalidate(notesForBookProvider(widget.bookId));
+    ref.invalidate(allNotesProvider);
+  }
+
+  Future<void> _handleHighlight(String text, int start, int end) async {
+    if (!mounted || _chapters.isEmpty) return;
+    await ReaderOverlays.handleHighlight(
       context,
       bookId: widget.bookId,
       chapter: _chapters[_controller.currentChapterIndex],
@@ -1791,11 +1863,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       end: end,
       noteService: ref.read(noteServiceProvider),
     );
+    if (mounted) _invalidateNoteProviders();
   }
 
-  void _handleNote(String text, int start, int end) async {
+  Future<void> _handleNote(String text, int start, int end) async {
     if (!mounted || _chapters.isEmpty) return;
-    ReaderOverlays.handleNote(
+    await ReaderOverlays.handleNote(
       context,
       bookId: widget.bookId,
       chapter: _chapters[_controller.currentChapterIndex],
@@ -1803,6 +1876,35 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       start: start,
       end: end,
       noteService: ref.read(noteServiceProvider),
+      onCreated: () {
+        if (mounted) _invalidateNoteProviders();
+      },
+    );
+    if (mounted) _invalidateNoteProviders();
+  }
+
+  Future<void> _handleAnnotationTap(int noteId) async {
+    final service = ref.read(noteServiceProvider);
+    final note = await service.getNoteById(noteId);
+    if (note == null || !mounted) return;
+    final wasPlainHighlight =
+        note.type == 'highlight' && !(note.content?.trim().isNotEmpty ?? false);
+    await ReaderOverlays.showAnnotationSheet(
+      context,
+      note: note,
+      onEdit: () async {
+        if (!mounted) return;
+        await Navigator.of(context, rootNavigator: true).push<void>(
+          GlassPageRoute(builder: (_) => NoteEditor(noteId: note.id)),
+        );
+        if (mounted) _invalidateNoteProviders();
+      },
+      onDelete: () async {
+        await service.deleteNote(note.id);
+        if (!mounted) return;
+        _invalidateNoteProviders();
+        _showReaderMessage(wasPlainHighlight ? '已删除划线' : '已删除笔记');
+      },
     );
   }
 
@@ -2240,11 +2342,22 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       return _buildEmptyChapter(chapter, chapterIndex);
     }
 
+    final bookNotes =
+        ref.watch(notesForBookProvider(widget.bookId)).valueOrNull ??
+            const <Note>[];
+    final readableContent = _readableText(content);
+    final chapterAnnotations = resolveChapterAnnotations(
+      bookNotes,
+      chapter.id,
+      readableContent,
+    );
+
+    final isEpub = _book!.format == 'epub';
     if (readingMode == ReadingMode.page) {
-      final pageContent = _readableText(content);
       return PagedReader(
         key: ValueKey('${chapter.id}_$readingMode'),
-        content: pageContent,
+        content: readableContent,
+        htmlContent: isEpub ? content : null,
         chapterTitle: chapter.title,
         fontSize: readingPreferences.fontSize,
         lineHeight: readingPreferences.lineHeight,
@@ -2263,7 +2376,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         initialPosition: _controller.scrollPosition,
         onPositionChanged: _onPagePositionChanged,
         onPaginated: (starts) =>
-            _handlePagesLaidOut(chapterIndex, pageContent, starts),
+            _handlePagesLaidOut(chapterIndex, readableContent, starts),
         onAdvanceBeyondLast:
             chapterIndex < _chapters.length - 1 ? _goToNext : null,
         onRetreatBeforeFirst: chapterIndex > 0 ? _goToPreviousAtEnd : null,
@@ -2272,14 +2385,21 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         onTtsAction: _startTtsFromSelection,
         onReadPassageAction: _openReadPassage,
         onVocabularyAction: _handleVocabulary,
+        onHighlightAction: _handleHighlight,
         onNoteAction: _handleNote,
         locatorHighlightStart: _locatorHighlightStart,
         locatorHighlightEnd: _locatorHighlightEnd,
         ttsHighlight: ttsHighlight,
+        annotations: chapterAnnotations,
+        onAnnotationTap: (id) => unawaited(_handleAnnotationTap(id)),
+        onLinkTap: isEpub ? (link) => unawaited(_handleEpubLink(link)) : null,
+        onImageTap: isEpub
+            ? (src) => unawaited(_previewEpubImage(chapterIndex, src))
+            : null,
       );
     }
 
-    if (_book!.format == 'epub') {
+    if (isEpub) {
       return EpubReader(
         key: ValueKey(chapter.id),
         content: content,
@@ -2304,10 +2424,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         onTtsAction: _startTtsFromSelection,
         onReadPassageAction: _openReadPassage,
         onVocabularyAction: _handleVocabulary,
+        onHighlightAction: _handleHighlight,
         onNoteAction: _handleNote,
         locatorHighlightStart: _locatorHighlightStart,
         locatorHighlightEnd: _locatorHighlightEnd,
         onLinkTap: (link) => unawaited(_handleEpubLink(link)),
+        imageLoader: (src) => _loadEpubImageForChapter(chapterIndex, src),
+        annotations: chapterAnnotations,
+        onAnnotationTap: (id) => unawaited(_handleAnnotationTap(id)),
       );
     } else {
       return TxtReader(
@@ -2334,9 +2458,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         onTtsAction: _startTtsFromSelection,
         onReadPassageAction: _openReadPassage,
         onVocabularyAction: _handleVocabulary,
+        onHighlightAction: _handleHighlight,
         onNoteAction: _handleNote,
         locatorHighlightStart: _locatorHighlightStart,
         locatorHighlightEnd: _locatorHighlightEnd,
+        annotations: chapterAnnotations,
+        onAnnotationTap: (id) => unawaited(_handleAnnotationTap(id)),
       );
     }
   }

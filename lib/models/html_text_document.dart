@@ -29,6 +29,8 @@ class HtmlTextSegment {
   final bool bold;
   final bool italic;
   final HtmlTextLink? link;
+  final String? imageSrc;
+  final String? imageAlt;
 
   const HtmlTextSegment({
     required this.text,
@@ -36,6 +38,8 @@ class HtmlTextSegment {
     this.bold = false,
     this.italic = false,
     this.link,
+    this.imageSrc,
+    this.imageAlt,
   });
 }
 
@@ -119,8 +123,31 @@ void _visitHtmlNode(
     return;
   }
   if (tag == 'img') {
-    builder.addText('[图片]', style.copyWith(italic: true));
+    final src = node.attributes['src']?.trim();
+    final alt = _normalizeInlineLabel(node.attributes['alt'] ?? '');
+    if (src != null && src.isNotEmpty) {
+      builder.addImagePlaceholder(
+        src: src,
+        alt: alt.isEmpty ? null : alt,
+        baseStyle: style,
+      );
+    } else {
+      builder.addText('[图片]', style.copyWith(italic: true));
+    }
     return;
+  }
+  if (tag == 'svg') {
+    final svgImageSrc = _extractSvgImageHref(node);
+    if (svgImageSrc != null) {
+      builder.addBreak();
+      builder.addImagePlaceholder(
+        src: svgImageSrc,
+        alt: null,
+        baseStyle: style,
+      );
+      builder.addBreak();
+      return;
+    }
   }
 
   final isBlock = _blockElements.contains(tag);
@@ -158,6 +185,19 @@ void _visitHtmlNode(
   if (isBlock) builder.addBreak();
 }
 
+String? _extractSvgImageHref(dom.Element svgElement) {
+  for (final element in svgElement.querySelectorAll('image')) {
+    for (final entry in element.attributes.entries) {
+      final attrName = entry.key.toString().toLowerCase();
+      if (attrName == 'href' || attrName.endsWith(':href')) {
+        final value = entry.value.trim();
+        if (value.isNotEmpty) return value;
+      }
+    }
+  }
+  return null;
+}
+
 bool _isFootnoteReference(dom.Element element) {
   final semantics = <String>[
     element.attributes['epub:type'] ?? '',
@@ -186,12 +226,18 @@ class _HtmlStyle {
   final bool bold;
   final bool italic;
   final HtmlTextLink? link;
+  final String? imageSrc;
+  final String? imageAlt;
+  final int imageToken;
 
   const _HtmlStyle({
     this.fontScale = 1,
     this.bold = false,
     this.italic = false,
     this.link,
+    this.imageSrc,
+    this.imageAlt,
+    this.imageToken = 0,
   });
 
   _HtmlStyle copyWith({
@@ -199,12 +245,18 @@ class _HtmlStyle {
     bool? bold,
     bool? italic,
     HtmlTextLink? link,
+    String? imageSrc,
+    String? imageAlt,
+    int? imageToken,
   }) =>
       _HtmlStyle(
         fontScale: fontScale ?? this.fontScale,
         bold: bold ?? this.bold,
         italic: italic ?? this.italic,
         link: link ?? this.link,
+        imageSrc: imageSrc ?? this.imageSrc,
+        imageAlt: imageAlt ?? this.imageAlt,
+        imageToken: imageToken ?? this.imageToken,
       );
 
   @override
@@ -213,10 +265,21 @@ class _HtmlStyle {
       other.fontScale == fontScale &&
       other.bold == bold &&
       other.italic == italic &&
-      other.link == link;
+      other.link == link &&
+      other.imageSrc == imageSrc &&
+      other.imageAlt == imageAlt &&
+      other.imageToken == imageToken;
 
   @override
-  int get hashCode => Object.hash(fontScale, bold, italic, link);
+  int get hashCode => Object.hash(
+        fontScale,
+        bold,
+        italic,
+        link,
+        imageSrc,
+        imageAlt,
+        imageToken,
+      );
 }
 
 class _HtmlTextBuilder {
@@ -236,9 +299,26 @@ class _HtmlTextBuilder {
   /// `<pre>` 嵌套深度。只有在里面换行才算换行，外面按 HTML 规则折成空格。
   int _preformattedDepth = 0;
   int _lastCodeUnit = -1;
+  int _nextImageToken = 0;
 
   void enterPreformatted() => _preformattedDepth++;
   void exitPreformatted() => _preformattedDepth--;
+
+  void addImagePlaceholder({
+    required String src,
+    required String? alt,
+    required _HtmlStyle baseStyle,
+  }) {
+    addText(
+      '[图片]',
+      baseStyle.copyWith(
+        italic: true,
+        imageSrc: src,
+        imageAlt: alt,
+        imageToken: ++_nextImageToken,
+      ),
+    );
+  }
 
   void markAnchor(String anchor) {
     if (!_anchorOffsets.containsKey(anchor)) {
@@ -325,6 +405,8 @@ class _HtmlTextBuilder {
           bold: segment.style.bold,
           italic: segment.style.italic,
           link: segment.style.link,
+          imageSrc: segment.style.imageSrc,
+          imageAlt: segment.style.imageAlt,
         ),
     ];
     return HtmlTextDocument(

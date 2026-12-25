@@ -1,10 +1,17 @@
+import 'dart:convert';
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:yunchuang/models/html_text_document.dart';
 import 'package:yunchuang/pages/reader/epub_reader.dart';
+import 'package:yunchuang/pages/reader/paged_reader.dart';
 import 'package:yunchuang/pages/reader/reader_overlays.dart';
 import 'package:yunchuang/parsers/epub_parser.dart';
+
+final _testPng = base64Decode(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==',
+);
 
 void main() {
   testWidgets('EPUB rendering preserves offsets across visual paragraph gaps',
@@ -152,5 +159,113 @@ void main() {
     (linkSpan.recognizer as TapGestureRecognizer).onTap?.call();
     expect(tappedLink?.href, '#fn1');
     expect(tappedLink?.isFootnote, isTrue);
+  });
+
+  testWidgets(
+      'EpubReader renders inline EPUB images with tap-to-preview while keeping locator offsets intact',
+      (tester) async {
+    const html =
+        '<p>插图之前</p><p><img src="images/diagram.png" alt="示意图"/></p><p>插图之后目标词句</p>';
+    final sourceText = EpubParser.stripHtml(html);
+    final targetStart = sourceText.indexOf('目标词句');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: EpubReader(
+            content: html,
+            paragraphIndent: 0,
+            locatorHighlightStart: targetStart,
+            locatorHighlightEnd: targetStart + '目标词句'.length,
+            imageLoader: (src) async =>
+                src == 'images/diagram.png' ? _testPng : null,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final imageFinder = find.byKey(
+      const ValueKey('epub-inline-image-images/diagram.png'),
+    );
+    expect(imageFinder, findsOneWidget);
+
+    final renderedSpans = tester
+        .widgetList<SelectableText>(find.byType(SelectableText))
+        .expand((widget) => (widget.textSpan as TextSpan).children!)
+        .whereType<TextSpan>();
+    final targetSpan = renderedSpans.singleWhere((span) => span.text == '目标词句');
+    expect(targetSpan.style?.backgroundColor, isNotNull);
+
+    await tester.tap(imageFinder);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('epub-image-preview-close')), findsOneWidget);
+    expect(find.text('示意图'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('epub-image-preview-close')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('epub-image-preview-close')), findsNothing);
+  });
+
+  testWidgets(
+      'PagedReader renders EPUB rich text styles, footnote links, and clickable image placeholders',
+      (tester) async {
+    const html = '''
+      <h2>小节标题</h2>
+      <p>普通<strong>加粗</strong>与<em>斜体</em>正文<a epub:type="noteref" href="#fn1">[1]</a></p>
+      <p><img src="fig1.png"/></p>
+      <aside id="fn1"><p>分页脚注正文</p></aside>
+    ''';
+    final plainText = EpubParser.stripHtml(html);
+    final targetStart = plainText.indexOf('分页脚注正文');
+    HtmlTextLink? tappedLink;
+    String? tappedImage;
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: PagedReader(
+            content: plainText,
+            htmlContent: html,
+            paragraphIndent: 0,
+            locatorHighlightStart: targetStart,
+            locatorHighlightEnd: targetStart + '分页脚注正文'.length,
+            onLinkTap: (link) => tappedLink = link,
+            onImageTap: (src) => tappedImage = src,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final spans = tester
+        .widgetList<SelectableText>(find.byType(SelectableText))
+        .map((w) => w.textSpan)
+        .whereType<TextSpan>()
+        .expand((s) => s.children ?? const <InlineSpan>[])
+        .whereType<TextSpan>()
+        .toList();
+
+    final headingSpan = spans.singleWhere((s) => s.text == '小节标题');
+    expect(headingSpan.style?.fontWeight, FontWeight.bold);
+    expect(headingSpan.style?.fontSize, greaterThan(18));
+
+    final boldSpan = spans.singleWhere((s) => s.text == '加粗');
+    expect(boldSpan.style?.fontWeight, FontWeight.bold);
+
+    final italicSpan = spans.singleWhere((s) => s.text == '斜体');
+    expect(italicSpan.style?.fontStyle, FontStyle.italic);
+
+    final footnoteTargetSpan = spans.singleWhere((s) => s.text == '分页脚注正文');
+    expect(footnoteTargetSpan.style?.backgroundColor, isNotNull);
+
+    final linkSpan = spans.singleWhere((s) => s.text == '[1]');
+    (linkSpan.recognizer as TapGestureRecognizer).onTap?.call();
+    expect(tappedLink?.href, '#fn1');
+    expect(tappedLink?.isFootnote, isTrue);
+
+    final imageSpan = spans.singleWhere((s) => s.text == '[图片]');
+    (imageSpan.recognizer as TapGestureRecognizer).onTap?.call();
+    expect(tappedImage, 'fig1.png');
   });
 }
