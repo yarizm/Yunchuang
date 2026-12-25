@@ -371,4 +371,45 @@ void main() {
       expect(File('$target.part').existsSync(), isFalse);
     });
   });
+
+  group('readTextFile / writeTextFile', () {
+    test('readTextFile 遇到 404 返回 null，正常响应返回文本', () async {
+      when(
+        () => dio.requestUri<String>(any(), options: any(named: 'options')),
+      ).thenThrow(_httpError(404));
+
+      expect(
+        await service.readTextFile(_config, 'reading_state.json'),
+        isNull,
+      );
+
+      when(
+        () => dio.requestUri<String>(any(), options: any(named: 'options')),
+      ).thenAnswer((_) async => _ok<String>('{"version":1}', status: 200));
+
+      expect(
+        await service.readTextFile(_config, 'reading_state.json'),
+        '{"version":1}',
+      );
+    });
+
+    test('writeTextFile 先确保远端目录存在再 PUT UTF-8 字节', () async {
+      final methods = <String>[];
+      when(
+        () => dio.requestUri<void>(
+          any(),
+          data: any(named: 'data'),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer((invocation) async {
+        final opts = invocation.namedArguments[#options] as Options;
+        methods.add(opts.method ?? '');
+        return _ok<void>(null, status: 201);
+      });
+
+      await service.writeTextFile(_config, 'reading_state.json', '{"v":1}');
+
+      expect(methods, ['MKCOL', 'PUT']);
+    });
+  });
 }

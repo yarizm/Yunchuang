@@ -44,6 +44,7 @@ class ProgressDao extends DatabaseAccessor<AppDatabase>
     double positionInChapter = 0.0,
     double percentage = 0.0,
     int totalReadingSeconds = 0,
+    DateTime? lastReadAt,
   }) async {
     await into(readingProgress).insertOnConflictUpdate(
       ReadingProgressCompanion.insert(
@@ -52,7 +53,7 @@ class ProgressDao extends DatabaseAccessor<AppDatabase>
         positionInChapter: Value(positionInChapter),
         percentage: Value(percentage),
         totalReadingSeconds: Value(totalReadingSeconds),
-        lastReadAt: Value(DateTime.now()),
+        lastReadAt: Value(lastReadAt ?? DateTime.now()),
       ),
     );
   }

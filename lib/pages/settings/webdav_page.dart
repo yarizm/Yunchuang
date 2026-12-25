@@ -4,6 +4,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../providers/database_provider.dart';
+import '../../providers/note_provider.dart';
 import '../../services/auto_backup_service.dart';
 import '../../providers/webdav_provider.dart';
 import '../../services/backup_service.dart';
@@ -146,6 +147,15 @@ class _WebDavPageState extends ConsumerState<WebDavPage> {
         final config = await _persistForm();
         await ref.read(webDavServiceProvider).testConnection(config);
         _report('连接成功');
+      });
+
+  Future<void> _syncReadingState() => _run(() async {
+        final config = await _persistForm();
+        final result =
+            await ref.read(readingStateSyncServiceProvider).sync(config);
+        ref.invalidate(allNotesProvider);
+        ref.invalidate(notesForBookProvider);
+        _report(result.summary);
       });
 
   Future<void> _upload() => _run(() async {
@@ -334,6 +344,15 @@ class _WebDavPageState extends ConsumerState<WebDavPage> {
               child: Column(
                 children: [
                   ListTile(
+                    key: const Key('webdav-sync-state'),
+                    leading: const Icon(Icons.sync_rounded),
+                    title: const Text('同步阅读进度与笔记'),
+                    subtitle: const Text('按书籍校验和合并双端进度、书签与划线（不传书籍原文件）'),
+                    enabled: !_busy,
+                    onTap: _busy ? null : _syncReadingState,
+                  ),
+                  const Divider(height: 1),
+                  ListTile(
                     key: const Key('webdav-upload'),
                     leading: const Icon(Icons.cloud_upload_outlined),
                     title: const Text('上传备份'),
@@ -404,8 +423,8 @@ class _WebDavPageState extends ConsumerState<WebDavPage> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Text(
-              '这里做的是备份包上传与下载，不是双向同步：不会合并两端的改动，'
-              '恢复会整体覆盖本机数据。密码保存在本机，不会写进备份包。',
+              '「同步阅读进度与笔记」只合并两端的阅读位置、累计时长与笔记（需两端均导入同一本书）；'
+              '「上传/恢复备份」则打包整个书库覆盖本机，适合换设备迁移。密码仅保存在本机，不会上传。',
               style: theme.textTheme.bodySmall?.copyWith(
                 color: theme.colorScheme.onSurfaceVariant,
               ),

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/auto_backup_service.dart';
 import '../services/backup_service.dart';
+import '../services/reading_state_sync_service.dart';
 import '../services/webdav_service.dart';
 import 'database_provider.dart';
 import 'preferences_provider.dart';
@@ -75,5 +76,15 @@ final autoBackupServiceProvider = Provider<AutoBackupService>((ref) {
     backupServiceFactory: () => BackupService(
       database: ref.read(databaseProvider),
     ),
+  );
+});
+
+final readingStateSyncServiceProvider =
+    Provider<ReadingStateSyncService>((ref) {
+  return ReadingStateSyncService(
+    webDav: ref.watch(webDavServiceProvider),
+    bookDao: ref.watch(bookDaoProvider),
+    progressDao: ref.watch(progressDaoProvider),
+    noteDao: ref.watch(noteDaoProvider),
   );
 });

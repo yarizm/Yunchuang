@@ -243,6 +243,43 @@ class WebDavService {
     }
   }
 
+  /// 读取远端 UTF-8 文本文件（例如轻量的 `reading_state.json`）；文件不存在（404）返回 null。
+  Future<String?> readTextFile(WebDavConfig config, String name) async {
+    try {
+      final response = await _dio.requestUri<String>(
+        Uri.parse(config.fileUrl(name)),
+        options: _options(config, 'GET', responseType: ResponseType.plain),
+      );
+      return response.data ?? '';
+    } on DioException catch (error) {
+      if (error.response?.statusCode == 404) return null;
+      throw _translate(error, '读取远端文件失败');
+    }
+  }
+
+  /// 写入远端 UTF-8 文本文件（先确保远端目录存在）。
+  Future<void> writeTextFile(
+    WebDavConfig config,
+    String name,
+    String content, {
+    String contentType = 'application/json; charset=utf-8',
+  }) async {
+    await ensureRemoteDir(config);
+    final bytes = utf8.encode(content);
+    try {
+      await _dio.requestUri<void>(
+        Uri.parse(config.fileUrl(name)),
+        data: bytes,
+        options: _options(config, 'PUT', headers: {
+          Headers.contentLengthHeader: bytes.length,
+          Headers.contentTypeHeader: contentType,
+        }),
+      );
+    } on DioException catch (error) {
+      throw _translate(error, '写入远端文件失败');
+    }
+  }
+
   Future<XmlDocument> _propfind(WebDavConfig config, String url) async {
     try {
       final response = await _dio.requestUri<String>(

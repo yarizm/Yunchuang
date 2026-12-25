@@ -47,6 +47,17 @@ class FakeWebDavService implements WebDavService {
   ) async {
     throw UnimplementedError();
   }
+
+  @override
+  Future<String?> readTextFile(WebDavConfig config, String name) async => null;
+
+  @override
+  Future<void> writeTextFile(
+    WebDavConfig config,
+    String name,
+    String content, {
+    String contentType = 'application/json; charset=utf-8',
+  }) async {}
 }
 
 Future<void> _pump(
