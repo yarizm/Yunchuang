@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 
 import '../../providers/database_provider.dart';
@@ -151,11 +152,17 @@ class _WebDavPageState extends ConsumerState<WebDavPage> {
         final config = await _persistForm();
         final service = ref.read(webDavServiceProvider);
         final backup = BackupService(database: ref.read(databaseProvider));
-        // exportBackup 已经清掉了 AI 密钥——上传到网盘和分享出去是同一类出口。
-        final zipPath = await backup.exportBackup();
-        final entry = await service.uploadBackup(config, zipPath);
-        _report('已上传 ${entry.name}（${_formatSize(entry.size)}）');
-        await _loadEntries(config);
+        final temp = await getTemporaryDirectory();
+        String? zipPath;
+        try {
+          // exportBackup 已经清掉了 AI 密钥——上传到网盘和分享出去是同一类出口。
+          zipPath = await backup.exportBackup(outputDirectory: temp);
+          final entry = await service.uploadBackup(config, zipPath);
+          _report('已上传 ${entry.name}（${_formatSize(entry.size)}）');
+          await _loadEntries(config);
+        } finally {
+          await BackupService.tryDeleteFile(zipPath);
+        }
       });
 
   Future<void> _refresh() => _run(() async {
@@ -201,18 +208,23 @@ class _WebDavPageState extends ConsumerState<WebDavPage> {
     await _run(() async {
       final config = _formConfig;
       final temp = await getTemporaryDirectory();
-      final localPath = '${temp.path}/${entry.name}';
-      await ref
-          .read(webDavServiceProvider)
-          .downloadBackup(config, entry.name, localPath);
-      final backup = BackupService(database: ref.read(databaseProvider));
-      final result = await backup.importBackup(localPath);
-      if (result.status == RestoreStatus.staged) {
-        if (!mounted) return;
-        setState(() => _status = result.message);
-        await showRestoreStagedDialog(context);
-      } else {
-        _report(result.message);
+      final safeFileName = p.basename(entry.name);
+      final localPath = p.join(temp.path, safeFileName);
+      try {
+        await ref
+            .read(webDavServiceProvider)
+            .downloadBackup(config, entry.name, localPath);
+        final backup = BackupService(database: ref.read(databaseProvider));
+        final result = await backup.importBackup(localPath);
+        if (result.status == RestoreStatus.staged) {
+          if (!mounted) return;
+          setState(() => _status = result.message);
+          await showRestoreStagedDialog(context);
+        } else {
+          _report(result.message);
+        }
+      } finally {
+        await BackupService.tryDeleteFile(localPath);
       }
     });
   }

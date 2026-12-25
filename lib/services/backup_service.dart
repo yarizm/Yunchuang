@@ -93,8 +93,65 @@ class BackupService {
 
   final Future<SharedPreferences> Function() _preferencesProvider;
 
-  Future<String> exportBackup() async {
+  static final _exportedArchivePattern = RegExp(r'^backup_(\d+)\.zip$');
+  static final _staleWorkDirPattern = RegExp(r'^\.backup_(\d+)$');
+
+  /// Best-effort deletion for temporary exported or downloaded backup archives.
+  static Future<void> tryDeleteFile(String? path) async {
+    if (path == null || path.isEmpty) return;
+    try {
+      final file = File(path);
+      if (await file.exists()) {
+        await file.delete();
+      }
+    } catch (_) {
+      // Best-effort cleanup; never mask the primary backup/upload outcome.
+    }
+  }
+
+  /// Cleans up orphaned `backup_<ts>.zip` archives and `.backup_<ts>` staging
+  /// directories left behind in [directory] older than [maxAge].
+  static Future<void> cleanupStaleBackups(
+    Directory directory, {
+    Duration maxAge = const Duration(hours: 2),
+    DateTime? now,
+  }) async {
+    if (!await directory.exists()) return;
+    final cutoff = (now ?? DateTime.now()).subtract(maxAge);
+    await for (final entity in directory.list(followLinks: false)) {
+      final name = p.basename(entity.path);
+      final fileMatch = _exportedArchivePattern.firstMatch(name);
+      final dirMatch = _staleWorkDirPattern.firstMatch(name);
+      final timestampText = fileMatch?.group(1) ?? dirMatch?.group(1);
+      if (timestampText == null) continue;
+
+      final timestampMs = int.tryParse(timestampText);
+      DateTime? modifiedAt;
+      if (timestampMs != null) {
+        modifiedAt = DateTime.fromMillisecondsSinceEpoch(timestampMs);
+      } else {
+        try {
+          modifiedAt = (await entity.stat()).modified;
+        } catch (_) {
+          modifiedAt = null;
+        }
+      }
+      if (modifiedAt != null && modifiedAt.isAfter(cutoff)) continue;
+
+      try {
+        await entity.delete(recursive: entity is Directory);
+      } catch (_) {}
+    }
+  }
+
+  Future<String> exportBackup({Directory? outputDirectory}) async {
     final appDir = await _appDirectoryProvider();
+    final targetDir = outputDirectory ?? appDir;
+    await targetDir.create(recursive: true);
+    await cleanupStaleBackups(appDir);
+    if (!p.equals(targetDir.path, appDir.path)) {
+      await cleanupStaleBackups(targetDir, maxAge: Duration.zero);
+    }
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final workDir = Directory(p.join(appDir.path, '.backup_$timestamp'));
     final payloadDir = Directory(p.join(workDir.path, 'payload'));
@@ -164,7 +221,7 @@ class BackupService {
         Directory(p.join(payloadDir.path, _backgroundsName)),
       );
 
-      final zipPath = p.join(appDir.path, 'backup_$timestamp.zip');
+      final zipPath = p.join(targetDir.path, 'backup_$timestamp.zip');
       await ZipFileEncoder().zipDirectoryAsync(
         payloadDir,
         filename: zipPath,

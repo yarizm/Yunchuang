@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 
 import '../../services/backup_service.dart';
@@ -51,7 +52,9 @@ class _DataManagementPageState extends ConsumerState<DataManagementPage> {
   Future<void> _export() async {
     setState(() => _loading = true);
     try {
-      final zipPath = await _backupService.exportBackup();
+      final tempDir = await getTemporaryDirectory();
+      final zipPath =
+          await _backupService.exportBackup(outputDirectory: tempDir);
       await Share.shareXFiles([XFile(zipPath)], text: '阅读器备份');
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(

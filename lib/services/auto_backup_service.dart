@@ -117,10 +117,11 @@ class AutoBackupService {
         'WebDAV 未配置完整',
       );
     }
+    String? zipPath;
     try {
       // exportBackup 已经清掉 AI 密钥与 WebDAV 凭据——传上网盘和分享出去
-      // 是同一类出口。
-      final zipPath = await _backupServiceFactory().exportBackup();
+      // 是同一类出口。上传结束后无论成败都删掉本地临时压缩包，避免日积月累占满磁盘。
+      zipPath = await _backupServiceFactory().exportBackup();
       final entry = await _webDav.uploadBackup(config, zipPath);
       await _preferences.setString(
         lastRunKey,
@@ -132,6 +133,8 @@ class AutoBackupService {
       );
     } catch (error) {
       return AutoBackupResult(AutoBackupOutcome.failed, '自动备份失败：$error');
+    } finally {
+      await BackupService.tryDeleteFile(zipPath);
     }
   }
 }

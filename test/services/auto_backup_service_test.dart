@@ -35,14 +35,26 @@ void main() {
     });
 
     test('每天：满 24 小时才到期', () {
-      expect(due(AutoBackupInterval.daily, now.subtract(const Duration(hours: 23))), isFalse);
-      expect(due(AutoBackupInterval.daily, now.subtract(const Duration(hours: 24))), isTrue);
-      expect(due(AutoBackupInterval.daily, now.subtract(const Duration(days: 3))), isTrue);
+      expect(
+          due(AutoBackupInterval.daily,
+              now.subtract(const Duration(hours: 23))),
+          isFalse);
+      expect(
+          due(AutoBackupInterval.daily,
+              now.subtract(const Duration(hours: 24))),
+          isTrue);
+      expect(
+          due(AutoBackupInterval.daily, now.subtract(const Duration(days: 3))),
+          isTrue);
     });
 
     test('每周：满 7 天才到期', () {
-      expect(due(AutoBackupInterval.weekly, now.subtract(const Duration(days: 6))), isFalse);
-      expect(due(AutoBackupInterval.weekly, now.subtract(const Duration(days: 7))), isTrue);
+      expect(
+          due(AutoBackupInterval.weekly, now.subtract(const Duration(days: 6))),
+          isFalse);
+      expect(
+          due(AutoBackupInterval.weekly, now.subtract(const Duration(days: 7))),
+          isTrue);
     });
 
     // 设备时间被改过或跨时区回拨，不该让自动备份从此再也不触发。
@@ -57,7 +69,8 @@ void main() {
   group('AutoBackupInterval', () {
     test('从存储值还原，无法识别时退回关闭', () {
       expect(AutoBackupInterval.fromStorage('daily'), AutoBackupInterval.daily);
-      expect(AutoBackupInterval.fromStorage('weekly'), AutoBackupInterval.weekly);
+      expect(
+          AutoBackupInterval.fromStorage('weekly'), AutoBackupInterval.weekly);
       expect(AutoBackupInterval.fromStorage(null), AutoBackupInterval.off);
       expect(AutoBackupInterval.fromStorage('每天'), AutoBackupInterval.off);
     });
@@ -153,9 +166,14 @@ void main() {
       verifyNever(() => webDav.uploadBackup(any(), any()));
     });
 
-    test('到期时导出并上传，然后记下时间', () async {
+    test('到期时导出并上传，然后记下时间并清理临时备份包', () async {
+      String? uploadedZipPath;
       when(() => webDav.uploadBackup(any(), any()))
-          .thenAnswer((_) async => entry);
+          .thenAnswer((invocation) async {
+        uploadedZipPath = invocation.positionalArguments[1] as String;
+        expect(File(uploadedZipPath!).existsSync(), isTrue);
+        return entry;
+      });
       final service = await build(interval: 'daily');
 
       final result = await service.runIfDue(config);
@@ -163,24 +181,31 @@ void main() {
       expect(result.outcome, AutoBackupOutcome.uploaded);
       verify(() => webDav.uploadBackup(any(), any())).called(1);
       expect(service.lastRunAt, isNotNull);
+      expect(uploadedZipPath, isNotNull);
+      expect(File(uploadedZipPath!).existsSync(), isFalse);
     });
 
-    // 失败后下次启动应该再试，而不是等满一个周期——所以不记时间戳。
-    test('上传失败不记时间戳，下次启动会重试', () async {
+    // 失败后下次启动应该再试，而不是等满一个周期——所以不记时间戳，且临时压缩包同样要清理。
+    test('上传失败不记时间戳并清理临时备份包，下次启动会重试', () async {
+      String? attemptedZipPath;
       when(() => webDav.uploadBackup(any(), any()))
-          .thenThrow(const WebDavException('网络不通'));
+          .thenAnswer((invocation) async {
+        attemptedZipPath = invocation.positionalArguments[1] as String;
+        throw const WebDavException('网络不通');
+      });
       final service = await build(interval: 'daily');
 
       final result = await service.runIfDue(config);
 
       expect(result.outcome, AutoBackupOutcome.failed);
       expect(service.lastRunAt, isNull);
+      expect(attemptedZipPath, isNotNull);
+      expect(File(attemptedZipPath!).existsSync(), isFalse);
     });
 
     // 这是启动路径上的后台动作，网盘连不上不该影响用户读书。
     test('失败不向外抛异常', () async {
-      when(() => webDav.uploadBackup(any(), any()))
-          .thenThrow(StateError('炸了'));
+      when(() => webDav.uploadBackup(any(), any())).thenThrow(StateError('炸了'));
       final service = await build(interval: 'daily');
 
       await expectLater(service.runIfDue(config), completes);

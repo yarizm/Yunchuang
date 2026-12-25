@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -258,6 +260,8 @@ void main() {
         ..writeAsBytesSync(List.filled(64, 1));
 
       var mkcolCalls = 0;
+      Object? uploadedData;
+      Options? putOptions;
       when(() => dio.requestUri<void>(any(),
           data: any(named: 'data'),
           options: any(named: 'options'))).thenAnswer((invocation) async {
@@ -266,6 +270,8 @@ void main() {
           mkcolCalls++;
           throw _httpError(405);
         }
+        uploadedData = invocation.namedArguments[#data];
+        putOptions = options;
         return _ok<void>(null, status: 201);
       });
 
@@ -274,23 +280,40 @@ void main() {
       expect(mkcolCalls, 1);
       expect(entry.name, 'backup_test.zip');
       expect(entry.size, 64);
+      expect(uploadedData, isA<Stream<List<int>>>());
+      expect(putOptions?.headers?[Headers.contentLengthHeader], 64);
     });
   });
 
   group('downloadBackup', () {
-    test('把字节写到目标路径', () async {
+    test('流式写入多块字节到目标路径并清理临时 .part 文件', () async {
       final temp = await Directory.systemTemp.createTemp('webdav_download');
       addTearDown(() => temp.deleteSync(recursive: true));
       final target = '${temp.path}/nested/restored.zip';
 
-      when(() =>
-              dio.requestUri<List<int>>(any(), options: any(named: 'options')))
-          .thenAnswer((_) async => _ok<List<int>>([1, 2, 3], status: 200));
+      when(
+        () => dio.requestUri<ResponseBody>(
+          any(),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer(
+        (_) async => _ok<ResponseBody>(
+          ResponseBody(
+            Stream<Uint8List>.fromIterable([
+              Uint8List.fromList([1, 2]),
+              Uint8List.fromList([3, 4, 5]),
+            ]),
+            200,
+          ),
+          status: 200,
+        ),
+      );
 
       final path = await service.downloadBackup(_config, 'a.zip', target);
 
       expect(path, target);
-      expect(File(target).readAsBytesSync(), [1, 2, 3]);
+      expect(File(target).readAsBytesSync(), [1, 2, 3, 4, 5]);
+      expect(File('$target.part').existsSync(), isFalse);
     });
 
     test('远端返回空内容时报错而不是写出空文件', () async {
@@ -298,15 +321,54 @@ void main() {
       addTearDown(() => temp.deleteSync(recursive: true));
       final target = '${temp.path}/empty.zip';
 
-      when(() =>
-              dio.requestUri<List<int>>(any(), options: any(named: 'options')))
-          .thenAnswer((_) async => _ok<List<int>>(const [], status: 200));
+      when(
+        () => dio.requestUri<ResponseBody>(
+          any(),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer(
+        (_) async => _ok<ResponseBody>(
+          ResponseBody.fromBytes(const [], 200),
+          status: 200,
+        ),
+      );
 
       await expectLater(
         service.downloadBackup(_config, 'a.zip', target),
         throwsA(isA<WebDavException>()),
       );
       expect(File(target).existsSync(), isFalse);
+      expect(File('$target.part').existsSync(), isFalse);
+    });
+
+    test('流中途出错时清理 .part 半成品且不覆盖既有目标文件', () async {
+      final temp = await Directory.systemTemp.createTemp('webdav_abort');
+      addTearDown(() => temp.deleteSync(recursive: true));
+      final target = '${temp.path}/broken.zip';
+
+      Stream<Uint8List> failingStream() async* {
+        yield Uint8List.fromList([9, 8, 7]);
+        throw const SocketException('connection reset');
+      }
+
+      when(
+        () => dio.requestUri<ResponseBody>(
+          any(),
+          options: any(named: 'options'),
+        ),
+      ).thenAnswer(
+        (_) async => _ok<ResponseBody>(
+          ResponseBody(failingStream(), 200),
+          status: 200,
+        ),
+      );
+
+      await expectLater(
+        service.downloadBackup(_config, 'a.zip', target),
+        throwsA(isA<SocketException>()),
+      );
+      expect(File(target).existsSync(), isFalse);
+      expect(File('$target.part').existsSync(), isFalse);
     });
   });
 }

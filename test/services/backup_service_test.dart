@@ -547,7 +547,8 @@ void main() {
       expect(
         (await BackupService.applyPendingRestore(
           appDirectoryProvider: () async => tempDirectory,
-        )).status,
+        ))
+            .status,
         RestoreStatus.none,
       );
 
@@ -608,7 +609,8 @@ void main() {
     );
     final archivePath = await service.exportBackup();
 
-    final archive = ZipDecoder().decodeBytes(await File(archivePath).readAsBytes());
+    final archive =
+        ZipDecoder().decodeBytes(await File(archivePath).readAsBytes());
     expect(
       archive.files.map((file) => file.name),
       contains('backgrounds/abc-123.png'),
@@ -617,8 +619,8 @@ void main() {
     // 抹掉现场，确认真是从备份里还原出来的。
     await backgrounds.delete(recursive: true);
 
-    expect((await service.importBackup(archivePath)).status,
-        RestoreStatus.staged);
+    expect(
+        (await service.importBackup(archivePath)).status, RestoreStatus.staged);
     expect(
       (await BackupService.applyPendingRestore(
         appDirectoryProvider: () async => tempDirectory,
@@ -641,9 +643,61 @@ void main() {
     );
     final archivePath = await service.exportBackup();
 
-    final archive = ZipDecoder().decodeBytes(await File(archivePath).readAsBytes());
+    final archive =
+        ZipDecoder().decodeBytes(await File(archivePath).readAsBytes());
     expect(
       archive.files.where((file) => file.name.startsWith('backgrounds/')),
+      isEmpty,
+    );
+  });
+
+  test('cleanupStaleBackups 清理超时的残留压缩包与临时目录并保留新文件', () async {
+    final now = DateTime.fromMillisecondsSinceEpoch(1800000000000);
+    final oldTs = now.subtract(const Duration(hours: 3)).millisecondsSinceEpoch;
+    final recentTs =
+        now.subtract(const Duration(minutes: 30)).millisecondsSinceEpoch;
+
+    final staleZip = File(p.join(tempDirectory.path, 'backup_$oldTs.zip'))
+      ..writeAsBytesSync([1, 2, 3]);
+    final staleWorkDir = Directory(p.join(tempDirectory.path, '.backup_$oldTs'))
+      ..createSync(recursive: true);
+    File(p.join(staleWorkDir.path, 'partial.db')).writeAsStringSync('x');
+    final recentZip = File(p.join(tempDirectory.path, 'backup_$recentTs.zip'))
+      ..writeAsBytesSync([4, 5, 6]);
+    final unrelated = File(p.join(tempDirectory.path, 'reading_offline.db'))
+      ..writeAsStringSync('live');
+
+    await BackupService.cleanupStaleBackups(tempDirectory, now: now);
+
+    expect(staleZip.existsSync(), isFalse);
+    expect(staleWorkDir.existsSync(), isFalse);
+    expect(recentZip.existsSync(), isTrue);
+    expect(unrelated.existsSync(), isTrue);
+  });
+
+  test('exportBackup 指定 outputDirectory 时清理旧导出包且不污染应用目录', () async {
+    final exportDir = await Directory.systemTemp.createTemp('reading_export_');
+    addTearDown(() async {
+      if (await exportDir.exists()) {
+        await exportDir.delete(recursive: true);
+      }
+    });
+    final previousExport = File(p.join(exportDir.path, 'backup_1000.zip'))
+      ..writeAsBytesSync([0, 1]);
+
+    final service = BackupService(
+      database: database,
+      appDirectoryProvider: () async => tempDirectory,
+    );
+    final archivePath = await service.exportBackup(outputDirectory: exportDir);
+
+    expect(p.dirname(archivePath), exportDir.path);
+    expect(await File(archivePath).exists(), isTrue);
+    expect(previousExport.existsSync(), isFalse);
+    expect(
+      tempDirectory
+          .listSync()
+          .where((e) => p.basename(e.path).startsWith('backup_')),
       isEmpty,
     );
   });

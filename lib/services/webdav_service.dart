@@ -123,13 +123,13 @@ class WebDavService {
     await ensureRemoteDir(config);
 
     final name = localPath.split(RegExp(r'[/\\]')).last;
-    final bytes = await file.readAsBytes();
+    final length = await file.length();
     try {
       await _dio.requestUri<void>(
         Uri.parse(config.fileUrl(name)),
-        data: Stream.fromIterable([bytes]),
+        data: file.openRead(),
         options: _options(config, 'PUT', headers: {
-          Headers.contentLengthHeader: bytes.length,
+          Headers.contentLengthHeader: length,
           Headers.contentTypeHeader: 'application/zip',
         }),
       );
@@ -138,7 +138,7 @@ class WebDavService {
     }
     return WebDavEntry(
       name: name,
-      size: bytes.length,
+      size: length,
       modifiedAt: DateTime.now(),
     );
   }
@@ -181,27 +181,65 @@ class WebDavService {
     return entries;
   }
 
-  /// 下载 [name] 到 [targetPath]，返回本地路径。
+  /// 流式下载 [name] 到 [targetPath]，避免将大体积备份整包读入内存。
   Future<String> downloadBackup(
     WebDavConfig config,
     String name,
     String targetPath,
   ) async {
+    final targetFile = File(targetPath);
+    final partFile = File('$targetPath.part');
+    IOSink? sink;
+    var totalBytes = 0;
     try {
-      final response = await _dio.requestUri<List<int>>(
+      final response = await _dio.requestUri<ResponseBody>(
         Uri.parse(config.fileUrl(name)),
-        options: _options(config, 'GET', responseType: ResponseType.bytes),
+        options: _options(config, 'GET', responseType: ResponseType.stream),
       );
-      final bytes = response.data;
-      if (bytes == null || bytes.isEmpty) {
+      final body = response.data;
+      if (body == null) {
         throw const WebDavException('远端备份内容为空');
       }
-      final file = File(targetPath);
-      await file.parent.create(recursive: true);
-      await file.writeAsBytes(bytes, flush: true);
+      await targetFile.parent.create(recursive: true);
+      if (await partFile.exists()) {
+        await partFile.delete();
+      }
+      sink = partFile.openWrite();
+      await for (final chunk in body.stream) {
+        if (chunk.isEmpty) continue;
+        sink.add(chunk);
+        totalBytes += chunk.length;
+      }
+      await sink.flush();
+      await sink.close();
+      sink = null;
+
+      if (totalBytes == 0) {
+        if (await partFile.exists()) {
+          await partFile.delete();
+        }
+        throw const WebDavException('远端备份内容为空');
+      }
+      if (await targetFile.exists()) {
+        await targetFile.delete();
+      }
+      await partFile.rename(targetPath);
       return targetPath;
     } on DioException catch (error) {
       throw _translate(error, '下载备份失败');
+    } finally {
+      if (sink != null) {
+        try {
+          await sink.close();
+        } catch (_) {}
+      }
+      if (totalBytes == 0 || !await targetFile.exists()) {
+        try {
+          if (await partFile.exists()) {
+            await partFile.delete();
+          }
+        } catch (_) {}
+      }
     }
   }
 
@@ -303,7 +341,14 @@ String? _firstText(XmlElement scope, String localName) {
 String _nameFromHref(String href) {
   final trimmed = href.trim().replaceAll(RegExp(r'/+$'), '');
   final last = trimmed.split('/').last;
-  return Uri.decodeComponent(last);
+  final decoded = Uri.decodeComponent(last);
+  if (decoded == '.' ||
+      decoded == '..' ||
+      decoded.contains('/') ||
+      decoded.contains('\\')) {
+    return '';
+  }
+  return decoded;
 }
 
 /// getlastmodified 是 RFC 1123 格式（Fri, 05 Sep 2026 03:30:00 GMT），
