@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'agent_models.dart';
 
@@ -204,16 +205,106 @@ extension AIProviderCancellationCalls on AIProvider {
   }
 }
 
+class AIToolDefinition {
+  final String name;
+  final String description;
+  final Map<String, dynamic> parameters;
+
+  const AIToolDefinition({
+    required this.name,
+    required this.description,
+    required this.parameters,
+  });
+
+  Map<String, dynamic> toOpenAiJson() => {
+        'type': 'function',
+        'function': {
+          'name': name,
+          'description': description,
+          'parameters': parameters,
+        },
+      };
+}
+
+class AIToolCall {
+  final String id;
+  final String name;
+  final Map<String, dynamic> arguments;
+
+  const AIToolCall({
+    required this.id,
+    required this.name,
+    required this.arguments,
+  });
+}
+
+class AIToolChatResponse {
+  final String content;
+  final List<AIToolCall> toolCalls;
+
+  const AIToolChatResponse({
+    required this.content,
+    this.toolCalls = const [],
+  });
+
+  bool get hasToolCalls => toolCalls.isNotEmpty;
+}
+
+/// 当模型或兼容网关不支持原生 `tools` 协议时抛出，供 [AIAgentService] 自动回退到 JSON Prompt 协议。
+class AIToolsUnsupportedException implements Exception {
+  final String message;
+
+  const AIToolsUnsupportedException([this.message = '当前模型不支持原生工具调用']);
+
+  @override
+  String toString() => message;
+}
+
+abstract interface class ToolCallingAIProvider {
+  bool get supportsNativeTools;
+
+  Future<AIToolChatResponse> chatWithTools(
+    List<ChatMessage> messages, {
+    required List<AIToolDefinition> tools,
+    AIRequestCancellation? cancellation,
+  });
+}
+
+Map<String, dynamic> parseToolCallArguments(Object? raw) {
+  if (raw is Map) {
+    return Map<String, dynamic>.from(raw);
+  }
+  if (raw is String) {
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(trimmed);
+      if (decoded is Map) {
+        return Map<String, dynamic>.from(decoded);
+      }
+    } catch (_) {
+      return const {};
+    }
+  }
+  return const {};
+}
+
 class ChatMessage {
-  final String role; // 'user', 'assistant', 'system'
+  final String role; // 'user', 'assistant', 'system', 'tool'
   final String content;
 
   final AiHistoryScope? readingScope;
+  final List<AIToolCall>? toolCalls;
+  final String? toolCallId;
+  final String? name;
 
   const ChatMessage({
     required this.role,
     required this.content,
     this.readingScope,
+    this.toolCalls,
+    this.toolCallId,
+    this.name,
   });
 
   Map<String, String> toMap() => {'role': role, 'content': content};

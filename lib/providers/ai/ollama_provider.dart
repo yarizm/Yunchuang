@@ -6,13 +6,21 @@ import 'ai_provider.dart';
 import 'ai_usage.dart';
 
 class OllamaProvider
-    implements AIProvider, CancellableAIProvider, DisposableAIProvider {
+    implements
+        AIProvider,
+        CancellableAIProvider,
+        ToolCallingAIProvider,
+        DisposableAIProvider {
   final String baseUrl;
   final String model;
   final AIUsageListener? onUsage;
   final Dio _dio;
   final bool _ownsDio;
   var _disposed = false;
+  bool _nativeToolsSupported = true;
+
+  @override
+  bool get supportsNativeTools => _nativeToolsSupported;
 
   OllamaProvider({
     this.baseUrl = 'http://localhost:11434',
@@ -86,6 +94,134 @@ class OllamaProvider
       completion: text,
     );
     return text;
+  }
+
+  @override
+  Future<AIToolChatResponse> chatWithTools(
+    List<ChatMessage> messages, {
+    required List<AIToolDefinition> tools,
+    AIRequestCancellation? cancellation,
+  }) async {
+    if (!_nativeToolsSupported) {
+      throw const AIToolsUnsupportedException();
+    }
+    final wireMessages = [
+      for (final message in messages) _serializeToolMessage(message),
+    ];
+    final data = <String, dynamic>{
+      'model': model,
+      'messages': wireMessages,
+      'stream': false,
+      if (tools.isNotEmpty)
+        'tools': [for (final tool in tools) tool.toOpenAiJson()],
+    };
+    final Response<dynamic> response;
+    try {
+      response = await runCancellableDioRequest(
+        cancellation,
+        (cancelToken) => cancelToken == null
+            ? _dio.post('/api/chat', data: data)
+            : _dio.post('/api/chat', data: data, cancelToken: cancelToken),
+      );
+    } on DioException catch (error) {
+      final status = error.response?.statusCode;
+      if (status == 400 || status == 404 || status == 422 || status == 501) {
+        _nativeToolsSupported = false;
+        throw AIToolsUnsupportedException(
+          '当前 Ollama 模型不支持原生 tools（HTTP $status）',
+        );
+      }
+      rethrow;
+    }
+
+    final body = response.data;
+    if (body is Map) {
+      final errorText = providerErrorMessage(body['error']);
+      if (errorText != null) {
+        final lower = errorText.toLowerCase();
+        if (lower.contains('tool') || lower.contains('support')) {
+          _nativeToolsSupported = false;
+          throw AIToolsUnsupportedException(errorText);
+        }
+        throw AIProviderResponseException('Ollama 返回错误：$errorText');
+      }
+    }
+
+    final messageObj = readNestedValue(
+      body,
+      ['message'],
+      'Ollama tool chat response',
+    );
+    if (messageObj is! Map) {
+      throw const FormatException('Ollama tool chat response 缺少 message 对象');
+    }
+
+    final toolCalls = _parseOllamaToolCalls(messageObj['tool_calls']);
+    final rawContent = messageObj['content'];
+    final content = rawContent is String ? rawContent : '';
+
+    _reportUsage(
+      exact: _usageFromChunk(body),
+      messages: [
+        for (final message in messages) {'content': message.content},
+      ],
+      completion: content.isNotEmpty
+          ? content
+          : toolCalls.map((c) => '${c.name}:${jsonEncode(c.arguments)}').join(),
+    );
+
+    return AIToolChatResponse(content: content, toolCalls: toolCalls);
+  }
+
+  Map<String, dynamic> _serializeToolMessage(ChatMessage message) {
+    if (message.role == 'tool') {
+      return {
+        'role': 'tool',
+        'content': message.content,
+        if (message.name != null && message.name!.isNotEmpty)
+          'tool_name': message.name,
+      };
+    }
+    final calls = message.toolCalls;
+    if (message.role == 'assistant' && calls != null && calls.isNotEmpty) {
+      return {
+        'role': 'assistant',
+        'content': message.content,
+        'tool_calls': [
+          for (final call in calls)
+            {
+              'function': {
+                'name': call.name,
+                'arguments': call.arguments,
+              },
+            },
+        ],
+      };
+    }
+    return message.toMap();
+  }
+
+  List<AIToolCall> _parseOllamaToolCalls(Object? raw) {
+    if (raw is! List) return const [];
+    final calls = <AIToolCall>[];
+    for (var i = 0; i < raw.length; i++) {
+      final item = raw[i];
+      if (item is! Map) continue;
+      final fn = item['function'];
+      if (fn is! Map) continue;
+      final name = fn['name'];
+      if (name is! String || name.trim().isEmpty) continue;
+      final idRaw = item['id'];
+      final id = idRaw is String && idRaw.isNotEmpty ? idRaw : 'call_${i + 1}';
+      calls.add(
+        AIToolCall(
+          id: id,
+          name: name.trim(),
+          arguments: parseToolCallArguments(fn['arguments']),
+        ),
+      );
+    }
+    return calls;
   }
 
   /// Ollama 在最后一个块里给 `prompt_eval_count` / `eval_count`。
