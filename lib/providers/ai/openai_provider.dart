@@ -23,8 +23,8 @@ class OpenAIProvider
   /// 服务不认这个字段、直接回 400，那就去掉重试，之后这个实例都不再带。
   bool _streamUsageSupported = true;
 
-  /// 原生 `tools` 协议支持标记。遇到网关或模型拒绝 `tools`（400/404/422/501）时
-  /// 置为 false，同一实例后续请求直接回退到 JSON Prompt 规划协议。
+  /// 原生 `tools` 协议支持标记。遇到网关或模型明确拒绝 `tools`（如 HTTP 501 或
+  /// 指向 tools 不支持的 400/422）时置为 false，同一实例后续请求回退到 JSON Prompt 协议。
   bool _nativeToolsSupported = true;
 
   @override
@@ -162,8 +162,8 @@ class OpenAIProvider
               ),
       );
     } on DioException catch (error) {
-      final status = error.response?.statusCode;
-      if (status == 400 || status == 404 || status == 422 || status == 501) {
+      if (isUnsupportedNativeToolsError(error)) {
+        final status = error.response?.statusCode;
         _nativeToolsSupported = false;
         throw AIToolsUnsupportedException(
           'OpenAI 兼容接口不支持原生 tools（HTTP $status）',

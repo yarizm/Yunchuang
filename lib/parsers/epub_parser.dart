@@ -165,10 +165,12 @@ class EpubParser {
     );
   }
 
-  static Future<List<String?>> readChapterFileNames(String filePath) async {
-    final bytes = await File(filePath).readAsBytes();
-    final parsed = await _extractBookFromBytes(bytes);
-    return [for (final chapter in parsed.chapters) chapter.fileName];
+  static Future<List<String?>> readChapterFileNames(String filePath) {
+    return Isolate.run(() async {
+      final bytes = await File(filePath).readAsBytes();
+      final parsed = await _extractBookFromBytes(bytes);
+      return [for (final chapter in parsed.chapters) chapter.fileName];
+    });
   }
 
   /// 按章节相对路径从 EPUB 压缩包按需提取单张图片字节（或解析 `data:image/` 内联图），
@@ -201,38 +203,43 @@ class EpubParser {
     final file = File(epubFilePath);
     if (!await file.exists()) return null;
 
-    final input = InputFileStream(epubFilePath);
-    try {
-      final archive = ZipDecoder().decodeBuffer(input);
-      final rootFilePath = _findRootFilePath(archive);
-      final opfDir = rootFilePath == null ? '' : _posixDir(rootFilePath);
+    return Isolate.run(() async {
+      final input = InputFileStream(epubFilePath);
+      try {
+        final archive = ZipDecoder().decodeBuffer(input);
+        final rootFilePath = _findRootFilePath(archive);
+        final opfDir = rootFilePath == null ? '' : _posixDir(rootFilePath);
 
-      String opfRelative;
-      if (hrefPath.startsWith('/')) {
-        opfRelative = _normalizeEpubPath(hrefPath.substring(1));
-      } else if (chapterFileName != null && chapterFileName.trim().isNotEmpty) {
-        final chapterDir = _posixDir(_normalizeEpubPath(chapterFileName));
-        opfRelative = _normalizeEpubPath(
-          chapterDir.isEmpty ? hrefPath : path.posix.join(chapterDir, hrefPath),
+        String opfRelative;
+        if (hrefPath.startsWith('/')) {
+          opfRelative = _normalizeEpubPath(hrefPath.substring(1));
+        } else if (chapterFileName != null &&
+            chapterFileName.trim().isNotEmpty) {
+          final chapterDir = _posixDir(_normalizeEpubPath(chapterFileName));
+          opfRelative = _normalizeEpubPath(
+            chapterDir.isEmpty
+                ? hrefPath
+                : path.posix.join(chapterDir, hrefPath),
+          );
+        } else {
+          opfRelative = _normalizeEpubPath(hrefPath);
+        }
+        final archiveRelative = _normalizeEpubPath(
+          opfDir.isEmpty ? opfRelative : path.posix.join(opfDir, opfRelative),
         );
-      } else {
-        opfRelative = _normalizeEpubPath(hrefPath);
-      }
-      final archiveRelative = _normalizeEpubPath(
-        opfDir.isEmpty ? opfRelative : path.posix.join(opfDir, opfRelative),
-      );
 
-      final entry = _findArchiveEntry(
-        archive,
-        candidates: [archiveRelative, opfRelative],
-      );
-      if (entry == null) return null;
-      final content = entry.content as List<int>;
-      if (content.isEmpty) return null;
-      return content is Uint8List ? content : Uint8List.fromList(content);
-    } finally {
-      await input.close();
-    }
+        final entry = _findArchiveEntry(
+          archive,
+          candidates: [archiveRelative, opfRelative],
+        );
+        if (entry == null) return null;
+        final content = entry.content as List<int>;
+        if (content.isEmpty) return null;
+        return content is Uint8List ? content : Uint8List.fromList(content);
+      } finally {
+        await input.close();
+      }
+    });
   }
 
   static EpubLinkTarget? resolveChapterHref(

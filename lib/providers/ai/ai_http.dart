@@ -184,6 +184,89 @@ String? providerErrorMessage(Object? error) {
   return null;
 }
 
+/// 判断带 `tools` 的请求报错是否明确指向模型或网关不支持原生工具调用。
+///
+/// - HTTP 501 无条件视为不支持；
+/// - HTTP 404 通常表示端点或模型不存在，不做工具降级以免白白多发一次必败请求；
+/// - HTTP 400 / 422 会检查错误体，排除上下文超限、模型不存在、鉴权或配额错误，
+///   防止偶发请求错误把当前 Provider 实例永久锁死为禁用原生 tools。
+bool isUnsupportedNativeToolsError(DioException error) {
+  final status = error.response?.statusCode;
+  if (status == 501) return true;
+  if (status != 400 && status != 422) return false;
+
+  final text = _rawErrorPayloadText(error.response?.data)?.toLowerCase() ?? '';
+  if (text.isEmpty) return true;
+
+  const nonToolErrorSignals = [
+    'context_length',
+    'context length',
+    'maximum context',
+    'max_tokens',
+    'too many tokens',
+    'token limit',
+    'prompt is too long',
+    'input is too long',
+    'model_not_found',
+    'model not found',
+    'does not exist',
+    'invalid_api_key',
+    'api key',
+    'unauthorized',
+    'authentication',
+    'rate_limit',
+    'rate limit',
+    'quota',
+    'billing',
+    'insufficient_balance',
+    'insufficient balance',
+    'content_filter',
+    'content policy',
+    'safety',
+  ];
+  for (final signal in nonToolErrorSignals) {
+    if (text.contains(signal)) return false;
+  }
+
+  const toolUnsupportedSignals = [
+    'tool',
+    'function',
+    'tool_choice',
+    'not support',
+    'unsupported',
+    'unrecognized',
+    'unknown field',
+    'unknown parameter',
+    'extra_forbidden',
+    'extra inputs are not permitted',
+    'not implemented',
+    '不支持',
+  ];
+  for (final signal in toolUnsupportedSignals) {
+    if (text.contains(signal)) return true;
+  }
+  return false;
+}
+
+String? _rawErrorPayloadText(Object? data) {
+  if (data == null) return null;
+  if (data is String) {
+    final trimmed = data.trim();
+    return trimmed.isEmpty ? null : trimmed;
+  }
+  if (data is Map && data.isEmpty) return null;
+  if (data is List && data.isEmpty) return null;
+  try {
+    final encoded = jsonEncode(data).trim();
+    return encoded.isEmpty || encoded == '{}' || encoded == '[]'
+        ? null
+        : encoded;
+  } catch (_) {
+    final text = data.toString().trim();
+    return text.isEmpty ? null : text;
+  }
+}
+
 String readNestedString(
   Object? source,
   List<Object> path,

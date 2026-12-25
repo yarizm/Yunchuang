@@ -31,10 +31,11 @@ Response<dynamic> _okResponse(Object data) => Response<dynamic>(
       requestOptions: RequestOptions(path: ''),
     );
 
-DioException _httpError(int status) => DioException(
+DioException _httpError(int status, {Object? data}) => DioException(
       requestOptions: RequestOptions(path: ''),
       response: Response(
         statusCode: status,
+        data: data,
         requestOptions: RequestOptions(path: ''),
       ),
       type: DioExceptionType.badResponse,
@@ -324,5 +325,168 @@ void main() {
     expect(provider.supportsNativeTools, isFalse);
     expect(events.last.type, AgentEventType.done);
     expect(events.last.content, contains('JSON 规划协议'));
+  });
+
+  test('404 模型不存在与 400 上下文超限不会误判降级，也不会锁死原生 tools', () async {
+    final bookId = await _seedBook(db);
+
+    var requestCount = 0;
+    when(
+      () => dio.post<dynamic>(
+        '/chat/completions',
+        data: any(named: 'data'),
+        options: any(named: 'options'),
+        cancelToken: any(named: 'cancelToken'),
+      ),
+    ).thenAnswer((_) async {
+      requestCount++;
+      if (requestCount == 1) {
+        throw _httpError(
+          404,
+          data: {
+            'error': {'code': 'model_not_found', 'message': 'Model not found'},
+          },
+        );
+      }
+      throw _httpError(
+        400,
+        data: {
+          'error': {
+            'code': 'context_length_exceeded',
+            'message': 'This model maximum context length is 8192 tokens',
+          },
+        },
+      );
+    });
+
+    final provider = OpenAIProvider(
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'gpt-4o-mini',
+      dio: dio,
+    );
+    final agent = AIAgentService(
+      aiService: _StaticAIService(db, provider),
+      database: db,
+    );
+
+    await expectLater(
+      agent
+          .send(
+            const AiPromptDraft(instruction: '测试 404'),
+            context: AgentContext(
+              bookId: bookId,
+              bookTitle: '红楼测试',
+              spoilerProtectionLevel: SpoilerProtectionLevel.fullBook,
+            ),
+          )
+          .toList(),
+      throwsA(isA<DioException>()),
+    );
+    expect(requestCount, 1);
+    expect(provider.supportsNativeTools, isTrue);
+
+    await expectLater(
+      agent
+          .send(
+            const AiPromptDraft(instruction: '测试 400 超长上下文'),
+            context: AgentContext(
+              bookId: bookId,
+              bookTitle: '红楼测试',
+              spoilerProtectionLevel: SpoilerProtectionLevel.fullBook,
+            ),
+          )
+          .toList(),
+      throwsA(isA<DioException>()),
+    );
+    expect(requestCount, 2);
+    expect(provider.supportsNativeTools, isTrue);
+  });
+
+  test('原生工具调用达到 maxToolCalls 上限时发出状态提示并流式收尾', () async {
+    final bookId = await _seedBook(db);
+    var toolTurn = 0;
+
+    when(
+      () => dio.post<dynamic>(
+        '/chat/completions',
+        data: any(named: 'data'),
+        options: any(named: 'options'),
+        cancelToken: any(named: 'cancelToken'),
+      ),
+    ).thenAnswer((invocation) async {
+      final payload = invocation.namedArguments[#data] as Map;
+      if (payload.containsKey('tools')) {
+        toolTurn++;
+        return _okResponse({
+          'choices': [
+            {
+              'message': {
+                'role': 'assistant',
+                'content': null,
+                'tool_calls': [
+                  {
+                    'id': 'call_$toolTurn',
+                    'type': 'function',
+                    'function': {
+                      'name': 'search_current_book',
+                      'arguments': jsonEncode(
+                          {'query': '关键词$toolTurn', 'scope': 'full'}),
+                    },
+                  },
+                ],
+              },
+            },
+          ],
+        });
+      }
+      if (payload['stream'] == true) {
+        throw _httpError(500);
+      }
+      return _okResponse({
+        'choices': [
+          {
+            'message': {
+              'role': 'assistant',
+              'content': '已汇总前三次检索结果并作答。',
+            },
+          },
+        ],
+      });
+    });
+
+    final provider = OpenAIProvider(
+      baseUrl: 'https://api.example.com/v1',
+      apiKey: 'sk-test',
+      model: 'gpt-4o-mini',
+      dio: dio,
+    );
+    final agent = AIAgentService(
+      aiService: _StaticAIService(db, provider),
+      database: db,
+    );
+
+    final events = await agent
+        .send(
+          const AiPromptDraft(instruction: '反复检索'),
+          context: AgentContext(
+            bookId: bookId,
+            bookTitle: '红楼测试',
+            spoilerProtectionLevel: SpoilerProtectionLevel.fullBook,
+          ),
+        )
+        .toList();
+
+    expect(toolTurn, AIAgentService.maxToolCalls);
+    expect(
+      events.any(
+        (e) =>
+            e.type == AgentEventType.status &&
+            e.content.contains('已达到 ${AIAgentService.maxToolCalls} 次上限'),
+      ),
+      isTrue,
+    );
+    expect(events.last.type, AgentEventType.done);
+    expect(events.last.content, contains('已汇总'));
   });
 }

@@ -465,6 +465,7 @@ class AIAgentService {
       }
     }
 
+    yield const AgentEvent.status('本轮工具调用已达到 $maxToolCalls 次上限。');
     yield* _streamFinalAnswer(
       provider,
       userContent,

@@ -191,6 +191,7 @@ class WebDavService {
     final partFile = File('$targetPath.part');
     IOSink? sink;
     var totalBytes = 0;
+    var renamed = false;
     try {
       final response = await _dio.requestUri<ResponseBody>(
         Uri.parse(config.fileUrl(name)),
@@ -224,6 +225,7 @@ class WebDavService {
         await targetFile.delete();
       }
       await partFile.rename(targetPath);
+      renamed = true;
       return targetPath;
     } on DioException catch (error) {
       throw _translate(error, '下载备份失败');
@@ -233,7 +235,7 @@ class WebDavService {
           await sink.close();
         } catch (_) {}
       }
-      if (totalBytes == 0 || !await targetFile.exists()) {
+      if (!renamed) {
         try {
           if (await partFile.exists()) {
             await partFile.delete();

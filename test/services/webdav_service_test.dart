@@ -345,6 +345,7 @@ void main() {
       final temp = await Directory.systemTemp.createTemp('webdav_abort');
       addTearDown(() => temp.deleteSync(recursive: true));
       final target = '${temp.path}/broken.zip';
+      File(target).writeAsBytesSync([1, 2, 3]);
 
       Stream<Uint8List> failingStream() async* {
         yield Uint8List.fromList([9, 8, 7]);
@@ -367,7 +368,7 @@ void main() {
         service.downloadBackup(_config, 'a.zip', target),
         throwsA(isA<SocketException>()),
       );
-      expect(File(target).existsSync(), isFalse);
+      expect(File(target).readAsBytesSync(), [1, 2, 3]);
       expect(File('$target.part').existsSync(), isFalse);
     });
   });

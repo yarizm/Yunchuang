@@ -675,15 +675,20 @@ void main() {
     expect(unrelated.existsSync(), isTrue);
   });
 
-  test('exportBackup 指定 outputDirectory 时清理旧导出包且不污染应用目录', () async {
+  test('exportBackup 指定 outputDirectory 时清理超时旧包并保留刚导出的新包', () async {
     final exportDir = await Directory.systemTemp.createTemp('reading_export_');
     addTearDown(() async {
       if (await exportDir.exists()) {
         await exportDir.delete(recursive: true);
       }
     });
-    final previousExport = File(p.join(exportDir.path, 'backup_1000.zip'))
+    final staleExport = File(p.join(exportDir.path, 'backup_1000.zip'))
       ..writeAsBytesSync([0, 1]);
+    final recentTs = DateTime.now()
+        .subtract(const Duration(minutes: 5))
+        .millisecondsSinceEpoch;
+    final recentExport = File(p.join(exportDir.path, 'backup_$recentTs.zip'))
+      ..writeAsBytesSync([2, 3]);
 
     final service = BackupService(
       database: database,
@@ -693,7 +698,8 @@ void main() {
 
     expect(p.dirname(archivePath), exportDir.path);
     expect(await File(archivePath).exists(), isTrue);
-    expect(previousExport.existsSync(), isFalse);
+    expect(staleExport.existsSync(), isFalse);
+    expect(recentExport.existsSync(), isTrue);
     expect(
       tempDirectory
           .listSync()

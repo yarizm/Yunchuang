@@ -124,8 +124,8 @@ class OllamaProvider
             : _dio.post('/api/chat', data: data, cancelToken: cancelToken),
       );
     } on DioException catch (error) {
-      final status = error.response?.statusCode;
-      if (status == 400 || status == 404 || status == 422 || status == 501) {
+      if (isUnsupportedNativeToolsError(error)) {
+        final status = error.response?.statusCode;
         _nativeToolsSupported = false;
         throw AIToolsUnsupportedException(
           '当前 Ollama 模型不支持原生 tools（HTTP $status）',

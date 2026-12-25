@@ -27,11 +27,11 @@ String _formatTime(DateTime? at) {
       '${_two(local.hour)}:${_two(local.minute)}';
 }
 
-/// WebDAV 备份同步。
+/// WebDAV 同步设置页。
 ///
-/// 做的是「备份包上传 / 下载」，不是增量同步：没有冲突解决，也不合并两端
-/// 的改动。覆盖的是「换设备」这个主要场景，复用已有的 [BackupService]，
-/// 比自建同步协议少一个数量级的复杂度和出错面。
+/// 同时提供两类能力：
+/// 1. 轻量级阅读状态同步（`reading_state.json`）：按书籍校验和合并双端进度、书签、划线与笔记；
+/// 2. 全量备份包上传 / 恢复（复用 [BackupService]）：适合换设备迁移完整书库与词典。
 class WebDavPage extends ConsumerStatefulWidget {
   const WebDavPage({super.key});
 

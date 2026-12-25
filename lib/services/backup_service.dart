@@ -150,7 +150,7 @@ class BackupService {
     await targetDir.create(recursive: true);
     await cleanupStaleBackups(appDir);
     if (!p.equals(targetDir.path, appDir.path)) {
-      await cleanupStaleBackups(targetDir, maxAge: Duration.zero);
+      await cleanupStaleBackups(targetDir);
     }
     final timestamp = DateTime.now().millisecondsSinceEpoch;
     final workDir = Directory(p.join(appDir.path, '.backup_$timestamp'));

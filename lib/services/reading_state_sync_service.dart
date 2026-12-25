@@ -11,6 +11,14 @@ import '../database/daos/note_dao.dart';
 import '../database/daos/progress_dao.dart';
 import 'webdav_service.dart';
 
+DateTime _truncateToUtcSeconds(DateTime value) {
+  final utc = value.toUtc();
+  return DateTime.fromMillisecondsSinceEpoch(
+    (utc.millisecondsSinceEpoch ~/ 1000) * 1000,
+    isUtc: true,
+  );
+}
+
 /// 轻量跨端同步结果摘要。
 class ReadingStateSyncResult {
   final int matchedBooks;
@@ -72,9 +80,10 @@ class SyncedProgress {
   static SyncedProgress? fromJson(Object? raw) {
     if (raw is! Map) return null;
     final lastReadRaw = raw['lastReadAt'];
-    final lastReadAt =
-        lastReadRaw is String ? DateTime.tryParse(lastReadRaw)?.toUtc() : null;
-    if (lastReadAt == null) return null;
+    final parsedLastReadAt =
+        lastReadRaw is String ? DateTime.tryParse(lastReadRaw) : null;
+    if (parsedLastReadAt == null) return null;
+    final lastReadAt = _truncateToUtcSeconds(parsedLastReadAt);
 
     double clampUnit(Object? value) {
       if (value is! num || !value.isFinite) return 0.0;
@@ -142,11 +151,13 @@ class SyncedNote {
     if (raw is! Map) return null;
     final createdRaw = raw['createdAt'];
     final updatedRaw = raw['updatedAt'];
-    final createdAt =
-        createdRaw is String ? DateTime.tryParse(createdRaw)?.toUtc() : null;
-    final updatedAt =
-        updatedRaw is String ? DateTime.tryParse(updatedRaw)?.toUtc() : null;
-    if (createdAt == null || updatedAt == null) return null;
+    final parsedCreatedAt =
+        createdRaw is String ? DateTime.tryParse(createdRaw) : null;
+    final parsedUpdatedAt =
+        updatedRaw is String ? DateTime.tryParse(updatedRaw) : null;
+    if (parsedCreatedAt == null || parsedUpdatedAt == null) return null;
+    final createdAt = _truncateToUtcSeconds(parsedCreatedAt);
+    final updatedAt = _truncateToUtcSeconds(parsedUpdatedAt);
 
     final typeRaw = raw['type'];
     final type = typeRaw is String &&
@@ -165,16 +176,17 @@ class SyncedNote {
     final chapterSortOrder = sortRaw is num ? sortRaw.toInt() : null;
     final positionStart = startRaw is num ? startRaw.toInt() : null;
     final positionEnd = endRaw is num ? endRaw.toInt() : null;
-    final keyRaw = raw['key'];
-    final key = keyRaw is String && keyRaw.isNotEmpty
-        ? keyRaw
-        : ReadingStateSyncService.noteSyncKey(
-            type: type,
-            chapterSortOrder: chapterSortOrder,
-            positionStart: positionStart,
-            positionEnd: positionEnd,
-            selectedText: selectedText,
-          );
+    // 始终按规范字段重新计算指纹键，而非盲信 JSON 中持久化的 key：
+    // 这样在指纹规则演进（例如旧版独立笔记升级）或远端文件被外部工具修改时，
+    // 仍能与本机数据库推导出的键完全对齐，不会反复重复导入。
+    final key = ReadingStateSyncService.noteSyncKey(
+      type: type,
+      chapterSortOrder: chapterSortOrder,
+      positionStart: positionStart,
+      positionEnd: positionEnd,
+      selectedText: selectedText,
+      createdAt: createdAt,
+    );
     return SyncedNote(
       key: key,
       type: type,
@@ -261,17 +273,28 @@ class ReadingStateSyncService {
   ///
   /// 划线（highlight）和批注（note）共用同一位置前缀 `an|`：如果一端划线、另一端
   /// 补充了批注使类型升级为 `note`，两端仍能识别为同一条记录并按 `updatedAt` 合并。
+  /// 无引用且无起止位置的独立笔记改用 `sn|` + 创建秒级时间戳区分，避免同章或全书多条
+  /// 独立笔记相互碰撞覆盖。
   static String noteSyncKey({
     required String type,
     required int? chapterSortOrder,
     required int? positionStart,
     required int? positionEnd,
     required String? selectedText,
+    DateTime? createdAt,
   }) {
     if (type == 'bookmark') {
       return 'bm|${chapterSortOrder ?? -1}|${positionStart ?? -1}';
     }
     final normalizedQuote = (selectedText ?? '').trim();
+    if (normalizedQuote.isEmpty &&
+        positionStart == null &&
+        positionEnd == null) {
+      final createdSeconds = createdAt == null
+          ? 0
+          : createdAt.toUtc().millisecondsSinceEpoch ~/ 1000;
+      return 'sn|${chapterSortOrder ?? -1}|$createdSeconds';
+    }
     final quoteHash = normalizedQuote.isEmpty
         ? '0'
         : sha256
@@ -351,7 +374,7 @@ class ReadingStateSyncService {
               positionInChapter: localProgressRow.positionInChapter,
               percentage: localProgressRow.percentage,
               totalReadingSeconds: localProgressRow.totalReadingSeconds,
-              lastReadAt: localProgressRow.lastReadAt.toUtc(),
+              lastReadAt: _truncateToUtcSeconds(localProgressRow.lastReadAt),
             );
 
       final remoteProgress = remoteState?.progress;
@@ -425,12 +448,15 @@ class ReadingStateSyncService {
       final localByKey = <String, ({Note row, SyncedNote synced})>{};
       for (final row in localNoteRows) {
         final ch = row.chapterId == null ? null : chapterById[row.chapterId!];
+        final createdAt = _truncateToUtcSeconds(row.createdAt);
+        final updatedAt = _truncateToUtcSeconds(row.updatedAt);
         final key = noteSyncKey(
           type: row.type,
           chapterSortOrder: ch?.sortOrder,
           positionStart: row.positionStart,
           positionEnd: row.positionEnd,
           selectedText: row.selectedText,
+          createdAt: createdAt,
         );
         final synced = SyncedNote(
           key: key,
@@ -442,8 +468,8 @@ class ReadingStateSyncService {
           pageNumber: row.pageNumber,
           positionStart: row.positionStart,
           positionEnd: row.positionEnd,
-          createdAt: row.createdAt.toUtc(),
-          updatedAt: row.updatedAt.toUtc(),
+          createdAt: createdAt,
+          updatedAt: updatedAt,
         );
         final existing = localByKey[key];
         if (existing == null ||
@@ -456,7 +482,16 @@ class ReadingStateSyncService {
         for (final entry in localByKey.entries) entry.key: entry.value.synced,
       };
 
-      for (final remoteNote in remoteState?.notes ?? const <SyncedNote>[]) {
+      // 先对远端笔记按 key 去重（保留较新 updatedAt），避免远端重复条目导致本机重复入库。
+      final remoteNotesByKey = <String, SyncedNote>{};
+      for (final note in remoteState?.notes ?? const <SyncedNote>[]) {
+        final existing = remoteNotesByKey[note.key];
+        if (existing == null || note.updatedAt.isAfter(existing.updatedAt)) {
+          remoteNotesByKey[note.key] = note;
+        }
+      }
+
+      for (final remoteNote in remoteNotesByKey.values) {
         final localEntry = localByKey[remoteNote.key];
         if (localEntry == null) {
           final targetChapter = resolveLocalChapter(

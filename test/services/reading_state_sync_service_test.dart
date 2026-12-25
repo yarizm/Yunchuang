@@ -285,4 +285,106 @@ void main() {
       ),
     );
   });
+
+  test('同章多条无选区独立笔记不发生指纹冲突且跨端完整同步', () async {
+    const hash =
+        'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc';
+    final a = await _seedBook(dbA, title: '随笔集', fileHash: hash);
+    final b = await _seedBook(dbB, title: '随笔集', fileHash: hash);
+
+    await NoteDao(dbA).insertNote(
+      NotesCompanion(
+        bookId: Value(a.bookId),
+        chapterId: Value(a.chapterIds[0]),
+        type: const Value('note'),
+        content: const Value('第一条独立想法'),
+        createdAt: Value(DateTime.utc(2026, 12, 25, 8, 0, 1)),
+        updatedAt: Value(DateTime.utc(2026, 12, 25, 8, 0, 1)),
+      ),
+    );
+    await NoteDao(dbA).insertNote(
+      NotesCompanion(
+        bookId: Value(a.bookId),
+        chapterId: Value(a.chapterIds[0]),
+        type: const Value('note'),
+        content: const Value('第二条独立想法'),
+        createdAt: Value(DateTime.utc(2026, 12, 25, 8, 0, 2)),
+        updatedAt: Value(DateTime.utc(2026, 12, 25, 8, 0, 2)),
+      ),
+    );
+
+    await syncFor(dbA).sync(_config);
+    final syncB = await syncFor(dbB).sync(_config);
+
+    expect(syncB.notesImported, 2);
+    final notesB = await NoteDao(dbB).getNotesForBook(b.bookId);
+    expect(
+      notesB.map((n) => n.content).toSet(),
+      {'第一条独立想法', '第二条独立想法'},
+    );
+  });
+
+  test('远端亚秒级时间戳归一化至整秒且远端重复键不会重复入库', () async {
+    const hash =
+        'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd';
+    final a = await _seedBook(dbA, title: '时间精度测试', fileHash: hash);
+
+    webDav.files[ReadingStateSyncService.remoteFileName] = jsonEncode({
+      'version': 1,
+      'updatedAt': '2026-12-25T10:00:00.789Z',
+      'books': {
+        hash: {
+          'title': '时间精度测试',
+          'progress': {
+            'chapterSortOrder': 1,
+            'chapterTitle': '第二章',
+            'positionInChapter': 0.5,
+            'percentage': 0.75,
+            'totalReadingSeconds': 300,
+            'lastReadAt': '2026-12-25T10:00:00.650Z',
+          },
+          'notes': [
+            {
+              'key': 'dup-key',
+              'type': 'note',
+              'chapterSortOrder': 0,
+              'chapterTitle': '第一章',
+              'selectedText': '引文',
+              'content': '旧版本',
+              'positionStart': 0,
+              'positionEnd': 2,
+              'createdAt': '2026-12-25T09:00:00.250Z',
+              'updatedAt': '2026-12-25T09:00:00.250Z',
+            },
+            {
+              'key': 'dup-key',
+              'type': 'note',
+              'chapterSortOrder': 0,
+              'chapterTitle': '第一章',
+              'selectedText': '引文',
+              'content': '新版本',
+              'positionStart': 0,
+              'positionEnd': 2,
+              'createdAt': '2026-12-25T09:00:00.250Z',
+              'updatedAt': '2026-12-25T09:05:00.900Z',
+            },
+          ],
+        },
+      },
+    });
+
+    final first = await syncFor(dbA).sync(_config);
+    expect(first.progressUpdated, 1);
+    expect(first.notesImported, 1);
+
+    final notesA = await NoteDao(dbA).getNotesForBook(a.bookId);
+    expect(notesA, hasLength(1));
+    expect(notesA.single.content, '新版本');
+
+    // 再次同步必须完全幂等，不能因为 .650Z / .900Z 截断为整秒而反复判定远端更新
+    final second = await syncFor(dbA).sync(_config);
+    expect(second.progressUpdated, 0);
+    expect(second.notesImported, 0);
+    expect(second.notesUpdated, 0);
+  });
 }
