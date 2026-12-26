@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../pages/settings/ai_provider_list.dart';
@@ -8,11 +9,13 @@ import '../providers/ai/agent_models.dart';
 import '../providers/ai/ai_http.dart';
 import '../providers/ai/spoiler_protection_provider.dart';
 import '../providers/database_provider.dart';
+import '../providers/note_provider.dart';
 import '../theme/glass_page_route.dart';
 import 'ai_chat/ai_chat_controller.dart';
 import 'ai_chat/ai_chat_sheets.dart';
 import 'ai_chat/ai_message_bubble.dart';
 import 'ai_chat/ai_persona_flow.dart';
+import 'ai_chat/chat_message.dart';
 import 'empty_state.dart';
 
 class AiChatPanel extends ConsumerStatefulWidget {
@@ -170,6 +173,75 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
     );
   }
 
+  Future<void> _showProviderSwitcher() async {
+    await _controller.refreshProviderAvailability();
+    if (!mounted) return;
+    showProviderSwitcherSheet(
+      context,
+      providers: _controller.providers,
+      activeProviderId: _controller.activeProvider?.id,
+      onSelectProvider: (provider) =>
+          unawaited(_controller.switchProvider(provider)),
+      onManageProviders: () => unawaited(_openProviderSettings()),
+    );
+  }
+
+  Future<void> _copyMessage(ChatMsg message) async {
+    final text = message.content.trim();
+    if (text.isEmpty) return;
+    await Clipboard.setData(ClipboardData(text: text));
+    if (!mounted) return;
+    _showFeedbackSnackBar('已复制回答', hideCurrent: true);
+  }
+
+  Future<void> _saveMessageAsNote(ChatMsg message) async {
+    final contextInfo = _controller.agentContext;
+    final bookId = contextInfo.bookId;
+    final content = message.content.trim();
+    if (bookId == null || content.isEmpty) return;
+
+    AiSourceReference? primaryReference;
+    for (final refItem in message.sourceReferences) {
+      if (refItem.bookId == null || refItem.bookId == bookId) {
+        primaryReference = refItem;
+        break;
+      }
+    }
+    final chapterId =
+        primaryReference?.chapterId ?? contextInfo.currentChapterId;
+    final precedingUser = _controller.precedingUserMessageFor(message);
+    String? selectionAttachment;
+    if (precedingUser != null) {
+      for (final attachment in precedingUser.attachments) {
+        if (attachment.kind == AiAttachment.selectionKind &&
+            attachment.content.trim().isNotEmpty) {
+          selectionAttachment = attachment.content.trim();
+          break;
+        }
+      }
+    }
+    final refSnippet = primaryReference?.snippet.trim();
+    final quote = selectionAttachment ??
+        (refSnippet != null && refSnippet.isNotEmpty ? refSnippet : null);
+
+    try {
+      await ref.read(noteServiceProvider).createNote(
+            bookId: bookId,
+            chapterId: chapterId,
+            type: 'note',
+            selectedText: quote,
+            content: content,
+          );
+      if (!mounted) return;
+      ref.invalidate(notesForBookProvider(bookId));
+      ref.invalidate(allNotesProvider);
+      _showFeedbackSnackBar('已存为本书笔记', hideCurrent: true);
+    } catch (error) {
+      if (!mounted) return;
+      _showFeedbackSnackBar('保存笔记失败：$error', hideCurrent: true);
+    }
+  }
+
   void _scrollToBottom({bool animated = true, bool force = false}) {
     final shouldFollow = force ||
         !_scrollCtrl.hasClients ||
@@ -196,9 +268,55 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
       listenable: _controller,
       builder: (context, _) => Column(
         children: [
+          _buildModelHeader(context),
           Expanded(child: _buildConversationBody()),
           _buildShortcuts(),
           _buildInputBar(),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildModelHeader(BuildContext context) {
+    final active = _controller.activeProvider;
+    if (_controller.initializing || active == null) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    final model = active.modelName.trim();
+    final label = model.isEmpty ? active.name : '${active.name} · $model';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      child: Row(
+        children: [
+          Flexible(
+            child: ActionChip(
+              key: const Key('ai-chat-model-switcher'),
+              visualDensity: VisualDensity.compact,
+              avatar: Icon(
+                Icons.smart_toy_outlined,
+                size: 16,
+                color: theme.colorScheme.primary,
+              ),
+              label: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  const SizedBox(width: 2),
+                  const Icon(Icons.keyboard_arrow_down_rounded, size: 16),
+                ],
+              ),
+              onPressed: _controller.loading
+                  ? null
+                  : () => unawaited(_showProviderSwitcher()),
+            ),
+          ),
         ],
       ),
     );
@@ -246,16 +364,26 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
       controller: _scrollCtrl,
       padding: const EdgeInsets.all(16),
       itemCount: messages.length,
-      itemBuilder: (context, index) => AiMessageBubble(
-        message: messages[index],
-        isLoading: _controller.loading,
-        isAttachmentExpanded: _controller.isAttachmentExpanded,
-        onToggleAttachment: _controller.toggleAttachmentExpanded,
-        onOpenReference: widget.onOpenReference,
-        onRetryPersistence: (msg) =>
-            unawaited(_controller.retryAssistantPersistence(msg)),
-        onRetryMessage: _controller.retryMessage,
-      ),
+      itemBuilder: (context, index) {
+        final msg = messages[index];
+        return AiMessageBubble(
+          message: msg,
+          isLoading: _controller.loading,
+          isAttachmentExpanded: _controller.isAttachmentExpanded,
+          onToggleAttachment: _controller.toggleAttachmentExpanded,
+          onOpenReference: widget.onOpenReference,
+          onRetryPersistence: (m) =>
+              unawaited(_controller.retryAssistantPersistence(m)),
+          onRetryMessage: _controller.retryMessage,
+          onCopyMessage: () => unawaited(_copyMessage(msg)),
+          onSaveAsNote: _controller.agentContext.bookId == null
+              ? null
+              : () => unawaited(_saveMessageAsNote(msg)),
+          onRegenerate: _controller.canRegenerateMessage(msg)
+              ? () => unawaited(_controller.regenerateMessage(msg))
+              : null,
+        );
+      },
     );
   }
 

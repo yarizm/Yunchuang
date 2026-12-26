@@ -76,4 +76,7 @@ class ReadingDefaults {
   static const double pdfCropAmount = 0;
   static const double pdfContrast = 1;
   static const String pdfPageLayout = 'single';
+
+  /// 夜间或暗色纸张下对 PDF 页面启用柔和反色，避免白底刺眼。
+  static const bool pdfInvertInDarkMode = true;
 }

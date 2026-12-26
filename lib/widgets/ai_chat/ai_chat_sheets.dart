@@ -230,3 +230,102 @@ Future<String?> showSpoilerProtectionSheet(
     ),
   );
 }
+
+void showProviderSwitcherSheet(
+  BuildContext context, {
+  required List<AiProvider> providers,
+  required int? activeProviderId,
+  required ValueChanged<AiProvider> onSelectProvider,
+  required VoidCallback onManageProviders,
+}) {
+  showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    backgroundColor: Theme.of(context).colorScheme.surface,
+    shape: const RoundedRectangleBorder(
+      borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+    ),
+    builder: (sheetCtx) {
+      final theme = Theme.of(sheetCtx);
+      return SafeArea(
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxHeight: (MediaQuery.sizeOf(sheetCtx).height * 0.65)
+                .clamp(280.0, 520.0)
+                .toDouble(),
+          ),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(20, 16, 12, 8),
+                child: Row(
+                  children: [
+                    Text('切换 AI 模型', style: theme.textTheme.titleLarge),
+                    const Spacer(),
+                    TextButton.icon(
+                      key: const Key('ai-provider-switcher-manage'),
+                      onPressed: () {
+                        Navigator.pop(sheetCtx);
+                        onManageProviders();
+                      },
+                      icon: const Icon(Icons.tune_rounded, size: 18),
+                      label: const Text('管理'),
+                    ),
+                  ],
+                ),
+              ),
+              const Divider(height: 1),
+              Flexible(
+                child: providers.isEmpty
+                    ? const Padding(
+                        padding: EdgeInsets.all(24),
+                        child: Text('还没有配置 AI 服务'),
+                      )
+                    : ListView.builder(
+                        shrinkWrap: true,
+                        itemCount: providers.length,
+                        itemBuilder: (ctx, index) {
+                          final provider = providers[index];
+                          final active = provider.id == activeProviderId;
+                          final subtitleParts = <String>[
+                            if (provider.modelName.trim().isNotEmpty)
+                              provider.modelName.trim(),
+                            provider.type,
+                          ];
+                          return ListTile(
+                            key: ValueKey('ai-provider-option-${provider.id}'),
+                            selected: active,
+                            leading: Icon(
+                              active
+                                  ? Icons.check_circle_rounded
+                                  : Icons.smart_toy_outlined,
+                              color: active ? theme.colorScheme.primary : null,
+                            ),
+                            title: Text(
+                              provider.name,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            subtitle: subtitleParts.isEmpty
+                                ? null
+                                : Text(
+                                    subtitleParts.join(' · '),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                            onTap: () {
+                              Navigator.pop(ctx);
+                              if (!active) onSelectProvider(provider);
+                            },
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
+        ),
+      );
+    },
+  );
+}

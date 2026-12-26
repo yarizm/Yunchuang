@@ -129,6 +129,22 @@ class AiDao extends DatabaseAccessor<AppDatabase> with _$AiDaoMixin {
   Future<int> insertMessage(AiMessagesCompanion entry) =>
       into(aiMessages).insert(entry);
 
+  /// 删除会话中最新一条消息（仅当该条为 `assistant` 时），用于重新生成时替换旧答复。
+  Future<bool> deleteLatestAssistantMessage(int conversationId) async {
+    final latest = await (select(aiMessages)
+          ..where((m) => m.conversationId.equals(conversationId))
+          ..orderBy([
+            (m) => OrderingTerm.desc(m.createdAt),
+            (m) => OrderingTerm.desc(m.id),
+          ])
+          ..limit(1))
+        .getSingleOrNull();
+    if (latest == null || latest.role != 'assistant') return false;
+    final deleted =
+        await (delete(aiMessages)..where((m) => m.id.equals(latest.id))).go();
+    return deleted > 0;
+  }
+
   Future<void> renameConversation(int id, String title) async {
     await (update(aiConversations)..where((c) => c.id.equals(id)))
         .write(AiConversationsCompanion(title: Value(title)));

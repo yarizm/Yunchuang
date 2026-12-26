@@ -46,10 +46,13 @@ class AiChatController extends ChangeNotifier {
   bool _hasProvider = true;
   bool _initialDraftConsumed = false;
   bool _loading = false;
+  bool _regenerating = false;
   bool _switchingConversation = false;
   bool _persistingPendingMessages = false;
   int? _conversationId;
   List<AiConversation> _conversations = const [];
+  List<AiProvider> _providers = const [];
+  AiProvider? _activeProvider;
   List<AiPersona> _personas = const [];
   AiPersona? _selectedPersona;
   CharacterPersonaGenerationCheckpoint? _characterPersonaCheckpoint;
@@ -86,6 +89,8 @@ class AiChatController extends ChangeNotifier {
   bool get persistingPendingMessages => _persistingPendingMessages;
   int? get conversationId => _conversationId;
   List<AiConversation> get conversations => _conversations;
+  List<AiProvider> get providers => _providers;
+  AiProvider? get activeProvider => _activeProvider;
   List<AiPersona> get personas => _personas;
   AiPersona? get selectedPersona => _selectedPersona;
   CharacterPersonaGenerationCheckpoint? get characterPersonaCheckpoint =>
@@ -99,6 +104,7 @@ class AiChatController extends ChangeNotifier {
       !_initializing &&
       _initializationError == null &&
       !_loading &&
+      !_regenerating &&
       !_switchingConversation &&
       !_persistingPendingMessages &&
       !_messages.any((message) => message.isPersisting);
@@ -159,11 +165,15 @@ class AiChatController extends ChangeNotifier {
             ? Future<CharacterPersonaGenerationCheckpoint?>.value()
             : assetService.loadCharacterPersonaCheckpoint(bookId),
         aiService.getDefaultProvider(),
+        _loadProvidersSafe(),
+        _loadDefaultProviderConfigSafe(),
       ]);
       final conversations = results[0] as List<AiConversation>;
       final personas = results[1] as List<AiPersona>;
       final checkpoint = results[2] as CharacterPersonaGenerationCheckpoint?;
       final hasProvider = results[3] != null;
+      final providers = results[4] as List<AiProvider>;
+      final activeProvider = results[5] as AiProvider?;
       final selectedPersona = _findPersona(personas, preferredPersonaId);
       if (preferredPersonaId != null && selectedPersona == null) {
         try {
@@ -179,6 +189,8 @@ class AiChatController extends ChangeNotifier {
           : await aiService.getMessages(conversationId);
       if (_disposed || requestId != _initializationRequestId) return;
       _conversations = conversations;
+      _providers = providers;
+      _activeProvider = activeProvider;
       _personas = personas;
       _selectedPersona = selectedPersona;
       _conversationId = conversationId;
@@ -221,13 +233,53 @@ class AiChatController extends ChangeNotifier {
 
   Future<void> refreshProviderAvailability() async {
     try {
-      final hasProvider = await aiService.getDefaultProvider() != null;
-      if (!_disposed && hasProvider != _hasProvider) {
-        _hasProvider = hasProvider;
-        _notify();
-      }
+      final results = await Future.wait<Object?>([
+        aiService.getDefaultProvider(),
+        _loadProvidersSafe(),
+        _loadDefaultProviderConfigSafe(),
+      ]);
+      final hasProvider = results[0] != null;
+      final providers = results[1] as List<AiProvider>;
+      final activeProvider = results[2] as AiProvider?;
+      if (_disposed) return;
+      _hasProvider = hasProvider;
+      _providers = providers;
+      _activeProvider = activeProvider;
+      _notify();
     } catch (_) {
       // 留着当前状态，发送时还会再查一次。
+    }
+  }
+
+  Future<void> switchProvider(AiProvider provider) async {
+    if (_loading) return;
+    try {
+      await aiService.setDefaultProvider(provider.id);
+      if (_disposed) return;
+      await refreshProviderAvailability();
+      if (_disposed) return;
+      final model = provider.modelName.trim();
+      final label = model.isEmpty ? provider.name : '${provider.name}（$model）';
+      onFeedback('已切换模型：$label', hideCurrent: true);
+    } catch (error) {
+      if (_disposed) return;
+      onFeedback('切换模型失败：${describeAIError(error)}', hideCurrent: true);
+    }
+  }
+
+  Future<List<AiProvider>> _loadProvidersSafe() async {
+    try {
+      return await aiService.getProviders();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<AiProvider?> _loadDefaultProviderConfigSafe() async {
+    try {
+      return await aiService.getDefaultProviderConfig();
+    } catch (_) {
+      return null;
     }
   }
 
@@ -371,6 +423,7 @@ class AiChatController extends ChangeNotifier {
     await sendDraft(
       AiPromptDraft(instruction: text),
       pendingPersistenceChecked: true,
+      providerChecked: true,
     );
   }
 
@@ -414,6 +467,7 @@ class AiChatController extends ChangeNotifier {
     ChatMsg? existingUserMessage,
     bool userAlreadyPersisted = false,
     bool pendingPersistenceChecked = false,
+    bool providerChecked = false,
     bool unreadContentAuthorized = false,
     bool chapterUnreadContentAuthorized = false,
   }) async {
@@ -426,7 +480,7 @@ class AiChatController extends ChangeNotifier {
       return;
     }
     if (!canStartSend) return;
-    if (!await ensureProviderConfigured()) return;
+    if (!providerChecked && !await ensureProviderConfigured()) return;
     if (_disposed || !canStartSend) return;
 
     final requestContext = agentContext.copyWith(
@@ -671,7 +725,13 @@ class AiChatController extends ChangeNotifier {
     final recent = <ChatMessage>[];
     var remainingChars = AIAgentService.maxHistoryChars;
 
-    for (var index = _messages.length - 1; index >= 0; index--) {
+    final currentUserIndex = _messages.lastIndexWhere(
+      (message) => identical(message, currentUserMessage),
+    );
+    final startIndex =
+        currentUserIndex >= 0 ? currentUserIndex - 1 : _messages.length - 1;
+
+    for (var index = startIndex; index >= 0; index--) {
       final message = _messages[index];
       if (identical(message, currentUserMessage) ||
           message.isStreaming ||
@@ -709,6 +769,76 @@ class AiChatController extends ChangeNotifier {
 
   void stopGeneration() {
     _activeCancellation?.cancel();
+  }
+
+  ChatMsg? _findPrecedingUserMessage(ChatMsg assistantMessage) {
+    final index = _messages.indexOf(assistantMessage);
+    if (index <= 0) return null;
+    for (var i = index - 1; i >= 0; i--) {
+      if (_messages[i].role == 'user') return _messages[i];
+    }
+    return null;
+  }
+
+  ChatMsg? precedingUserMessageFor(ChatMsg assistantMessage) =>
+      _findPrecedingUserMessage(assistantMessage);
+
+  bool canRegenerateMessage(ChatMsg message) =>
+      _messages.isNotEmpty &&
+      identical(_messages.last, message) &&
+      message.role == 'assistant' &&
+      !message.isStreaming &&
+      _findPrecedingUserMessage(message) != null;
+
+  Future<void> regenerateMessage(ChatMsg assistantMessage) async {
+    if (!canStartSend || !canRegenerateMessage(assistantMessage)) return;
+    _regenerating = true;
+    _notify();
+    final ChatMsg targetUserMessage;
+    try {
+      final hasOtherUnsaved = _messages.any(
+        (message) => !identical(message, assistantMessage) && message.isUnsaved,
+      );
+      if (hasOtherUnsaved && !await persistPendingAssistantMessages()) {
+        return;
+      }
+      if (!await ensureProviderConfigured()) return;
+      if (_disposed || !canRegenerateMessage(assistantMessage)) {
+        return;
+      }
+      final userMessage = _findPrecedingUserMessage(assistantMessage);
+      if (userMessage == null) return;
+
+      final conversationId = _conversationId;
+      if (conversationId != null && !assistantMessage.isUnsaved) {
+        try {
+          await aiService.deleteLatestAssistantMessage(conversationId);
+        } catch (_) {
+          // 清理旧库行失败不阻塞重新生成。
+        }
+      }
+      if (_disposed || !canRegenerateMessage(assistantMessage)) {
+        return;
+      }
+
+      _messages.removeLast();
+      targetUserMessage = userMessage;
+    } finally {
+      _regenerating = false;
+      if (!_disposed) _notify();
+    }
+
+    if (_disposed) return;
+    await sendDraft(
+      AiPromptDraft(
+        instruction: targetUserMessage.content,
+        attachments: targetUserMessage.attachments,
+      ),
+      existingUserMessage: targetUserMessage,
+      userAlreadyPersisted: true,
+      pendingPersistenceChecked: true,
+      providerChecked: true,
+    );
   }
 
   void retryMessage(ChatMsg message) {

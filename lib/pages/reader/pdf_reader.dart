@@ -38,6 +38,36 @@ List<double> pdfContrastMatrix(double contrast) {
   ];
 }
 
+/// 暗色纸张下的柔和反色矩阵：将白底映射到深灰护眼纸色（~#181818），
+/// 黑字映射到柔和浅灰（~#E9E9E9），同时合并对比度调节避免叠两层滤镜。
+List<double> pdfDarkInvertMatrix({double contrast = 1.0}) {
+  final normalized = contrast.clamp(1.0, 2.0);
+  final scale = -0.82 * normalized;
+  final translation = 128 * (1 - scale);
+  return <double>[
+    scale,
+    0,
+    0,
+    0,
+    translation,
+    0,
+    scale,
+    0,
+    0,
+    translation,
+    0,
+    0,
+    scale,
+    0,
+    translation,
+    0,
+    0,
+    0,
+    1,
+    0,
+  ];
+}
+
 bool pdfDoublePageActive({
   required bool enabled,
   required Orientation orientation,
@@ -58,12 +88,14 @@ int resolvePdfSelectionPageIndex({
 class PdfPageEffects extends StatelessWidget {
   final double cropAmount;
   final double contrast;
+  final bool invertColors;
   final Widget child;
 
   const PdfPageEffects({
     super.key,
     required this.cropAmount,
     required this.contrast,
+    this.invertColors = false,
     required this.child,
   });
 
@@ -83,7 +115,15 @@ class PdfPageEffects extends StatelessWidget {
         ),
       );
     }
-    if (normalizedContrast > 1) {
+    if (invertColors) {
+      result = ColorFiltered(
+        key: const Key('pdf-invert-filter'),
+        colorFilter: ColorFilter.matrix(
+          pdfDarkInvertMatrix(contrast: normalizedContrast),
+        ),
+        child: result,
+      );
+    } else if (normalizedContrast > 1) {
       result = ColorFiltered(
         key: const Key('pdf-contrast-filter'),
         colorFilter: ColorFilter.matrix(
@@ -102,10 +142,13 @@ class PdfReader extends StatefulWidget {
   final int initialPage;
   final double cropAmount;
   final double contrast;
+  final bool invertColors;
   final bool enableDoublePage;
   final ValueChanged<int>? onPageChanged;
+  final PdfSelectionAction? onNoteAction;
   final PdfSelectionAction? onVocabularyAction;
   final PdfSelectionAction? onTranslateAction;
+  final PdfSelectionAction? onAiAction;
 
   const PdfReader({
     super.key,
@@ -113,10 +156,13 @@ class PdfReader extends StatefulWidget {
     this.initialPage = 0,
     this.cropAmount = 0,
     this.contrast = 1,
+    this.invertColors = false,
     this.enableDoublePage = false,
     this.onPageChanged,
+    this.onNoteAction,
     this.onVocabularyAction,
     this.onTranslateAction,
+    this.onAiAction,
   });
 
   @override
@@ -168,9 +214,13 @@ class PdfReaderState extends State<PdfReader> {
     _selectionOverlay = OverlayEntry(
       builder: (overlayContext) {
         final mediaQuery = MediaQuery.of(overlayContext);
-        final toolbarWidth = 44.0 +
-            (widget.onVocabularyAction == null ? 0 : 92) +
-            (widget.onTranslateAction == null ? 0 : 84);
+        final desiredWidth = 44.0 +
+            (widget.onNoteAction == null ? 0 : 78) +
+            (widget.onVocabularyAction == null ? 0 : 78) +
+            (widget.onTranslateAction == null ? 0 : 78) +
+            (widget.onAiAction == null ? 0 : 76);
+        final maxWidth = (mediaQuery.size.width - 16.0).clamp(44.0, 420.0);
+        final toolbarWidth = desiredWidth.clamp(44.0, maxWidth).toDouble();
         final left = (region.center.dx - toolbarWidth / 2)
             .clamp(8.0, mediaQuery.size.width - toolbarWidth - 8.0)
             .toDouble();
@@ -188,6 +238,12 @@ class PdfReaderState extends State<PdfReader> {
           width: toolbarWidth,
           child: PdfSelectionActionBar(
             onCopy: () => _copySelection(selectedText),
+            onNote: widget.onNoteAction == null
+                ? null
+                : () => _performSelectionAction(
+                      widget.onNoteAction!,
+                      selectedText,
+                    ),
             onVocabulary: widget.onVocabularyAction == null
                 ? null
                 : () => _performSelectionAction(
@@ -198,6 +254,12 @@ class PdfReaderState extends State<PdfReader> {
                 ? null
                 : () => _performSelectionAction(
                       widget.onTranslateAction!,
+                      selectedText,
+                    ),
+            onAi: widget.onAiAction == null
+                ? null
+                : () => _performSelectionAction(
+                      widget.onAiAction!,
                       selectedText,
                     ),
           ),
@@ -246,6 +308,7 @@ class PdfReaderState extends State<PdfReader> {
     return PdfPageEffects(
       cropAmount: widget.cropAmount,
       contrast: widget.contrast,
+      invertColors: widget.invertColors,
       child: SfPdfViewer.file(
         File(widget.filePath),
         key: _pdfViewerKey,
@@ -278,14 +341,18 @@ class PdfReaderState extends State<PdfReader> {
 
 class PdfSelectionActionBar extends StatelessWidget {
   final VoidCallback onCopy;
+  final VoidCallback? onNote;
   final VoidCallback? onVocabulary;
   final VoidCallback? onTranslate;
+  final VoidCallback? onAi;
 
   const PdfSelectionActionBar({
     super.key,
     required this.onCopy,
+    this.onNote,
     this.onVocabulary,
     this.onTranslate,
+    this.onAi,
   });
 
   @override
@@ -294,45 +361,74 @@ class PdfSelectionActionBar extends StatelessWidget {
     return Material(
       elevation: 8,
       color: theme.colorScheme.surfaceContainerHigh,
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: BorderRadius.circular(8),
       clipBehavior: Clip.antiAlias,
       child: SizedBox(
         height: 44,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 44,
-              height: 44,
-              child: IconButton(
-                tooltip: '复制',
-                onPressed: onCopy,
-                icon: const Icon(Icons.copy_outlined, size: 20),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              SizedBox(
+                width: 44,
+                height: 44,
+                child: IconButton(
+                  tooltip: '复制',
+                  onPressed: onCopy,
+                  icon: const Icon(Icons.copy_outlined, size: 20),
+                ),
               ),
-            ),
-            if (onVocabulary != null) ...[
-              const VerticalDivider(width: 1),
-              Expanded(
-                child: TextButton.icon(
+              if (onNote != null) ...[
+                const VerticalDivider(width: 1),
+                TextButton.icon(
+                  key: const Key('pdf-note-action'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: onNote,
+                  icon: const Icon(Icons.edit_note_rounded, size: 18),
+                  label: const Text('笔记'),
+                ),
+              ],
+              if (onVocabulary != null) ...[
+                const VerticalDivider(width: 1),
+                TextButton.icon(
                   key: const Key('pdf-vocabulary-action'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
                   onPressed: onVocabulary,
                   icon: const Icon(Icons.menu_book_outlined, size: 18),
                   label: const Text('查词'),
                 ),
-              ),
-            ],
-            if (onTranslate != null) ...[
-              const VerticalDivider(width: 1),
-              Expanded(
-                child: TextButton.icon(
+              ],
+              if (onTranslate != null) ...[
+                const VerticalDivider(width: 1),
+                TextButton.icon(
                   key: const Key('pdf-translation-action'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
                   onPressed: onTranslate,
                   icon: const Icon(Icons.translate, size: 18),
                   label: const Text('翻译'),
                 ),
-              ),
+              ],
+              if (onAi != null) ...[
+                const VerticalDivider(width: 1),
+                TextButton.icon(
+                  key: const Key('pdf-ai-action'),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 10),
+                  ),
+                  onPressed: onAi,
+                  icon: const Icon(Icons.auto_awesome, size: 18),
+                  label: const Text('问AI'),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
       ),
     );

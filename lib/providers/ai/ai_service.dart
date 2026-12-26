@@ -109,6 +109,13 @@ class AIService {
 
   Future<List<AiProvider>> getProviders() => _aiDao.getAllProviders();
 
+  Future<AiProvider?> getDefaultProviderConfig() => _aiDao.getDefaultProvider();
+
+  Future<void> setDefaultProvider(int providerId) async {
+    await _aiDao.setDefault(providerId);
+    clearCache();
+  }
+
   Future<int> saveProvider(
     AiProvidersCompanion provider, {
     int? providerId,
@@ -149,6 +156,9 @@ class AIService {
       _aiDao.renameConversation(id, title);
 
   Future<void> deleteConversation(int id) => _aiDao.deleteConversation(id);
+
+  Future<bool> deleteLatestAssistantMessage(int conversationId) =>
+      _aiDao.deleteLatestAssistantMessage(conversationId);
 
   Future<String> conversationTitle(int id) async {
     final conversation = await _aiDao.getConversationById(id);

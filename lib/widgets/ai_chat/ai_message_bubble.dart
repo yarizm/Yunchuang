@@ -20,6 +20,9 @@ class AiMessageBubble extends StatelessWidget {
   final ValueChanged<AiSourceReference>? onOpenReference;
   final ValueChanged<ChatMsg> onRetryPersistence;
   final ValueChanged<ChatMsg> onRetryMessage;
+  final VoidCallback? onCopyMessage;
+  final VoidCallback? onSaveAsNote;
+  final VoidCallback? onRegenerate;
 
   const AiMessageBubble({
     super.key,
@@ -30,6 +33,9 @@ class AiMessageBubble extends StatelessWidget {
     required this.onOpenReference,
     required this.onRetryPersistence,
     required this.onRetryMessage,
+    this.onCopyMessage,
+    this.onSaveAsNote,
+    this.onRegenerate,
   });
 
   @override
@@ -105,6 +111,7 @@ class AiMessageBubble extends StatelessWidget {
             else
               MarkdownBody(
                 data: message.content,
+                selectable: true,
                 styleSheet: aiMarkdownStyleSheet(theme),
               ),
             for (final attachment in message.attachments)
@@ -114,6 +121,42 @@ class AiMessageBubble extends StatelessWidget {
                 references: message.sourceReferences,
                 onOpen: onOpenReference,
               ),
+            if (!isUser &&
+                message.role == 'assistant' &&
+                !message.isStreaming &&
+                message.content.trim().isNotEmpty &&
+                (onCopyMessage != null ||
+                    onSaveAsNote != null ||
+                    onRegenerate != null)) ...[
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 4,
+                runSpacing: 2,
+                children: [
+                  if (onCopyMessage != null)
+                    _BubbleActionButton(
+                      key: const Key('ai-msg-copy'),
+                      icon: Icons.copy_outlined,
+                      label: '复制',
+                      onPressed: onCopyMessage,
+                    ),
+                  if (onSaveAsNote != null)
+                    _BubbleActionButton(
+                      key: const Key('ai-msg-save-note'),
+                      icon: Icons.note_add_outlined,
+                      label: '存为笔记',
+                      onPressed: onSaveAsNote,
+                    ),
+                  if (onRegenerate != null)
+                    _BubbleActionButton(
+                      key: const Key('ai-msg-regenerate'),
+                      icon: Icons.refresh_rounded,
+                      label: '重新生成',
+                      onPressed: isLoading ? null : onRegenerate,
+                    ),
+                ],
+              ),
+            ],
             if (!isUser && message.isUnsaved) ...[
               const SizedBox(height: 8),
               Row(
@@ -239,6 +282,36 @@ class AiMessageBubble extends StatelessWidget {
           ),
         ),
       ),
+    );
+  }
+}
+
+class _BubbleActionButton extends StatelessWidget {
+  final IconData icon;
+  final String label;
+  final VoidCallback? onPressed;
+
+  const _BubbleActionButton({
+    super.key,
+    required this.icon,
+    required this.label,
+    required this.onPressed,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return TextButton.icon(
+      style: TextButton.styleFrom(
+        visualDensity: VisualDensity.compact,
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        minimumSize: Size.zero,
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        foregroundColor: theme.colorScheme.onSurfaceVariant,
+      ),
+      onPressed: onPressed,
+      icon: Icon(icon, size: 15),
+      label: Text(label, style: theme.textTheme.labelSmall),
     );
   }
 }

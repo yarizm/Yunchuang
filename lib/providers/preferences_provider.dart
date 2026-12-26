@@ -24,6 +24,7 @@ class ReadingPreferences {
   final double pdfCropAmount;
   final double pdfContrast;
   final String pdfPageLayout;
+  final bool pdfInvertInDarkMode;
   final double margin;
   final String? fontFamily;
   final double paragraphSpacing;
@@ -57,6 +58,7 @@ class ReadingPreferences {
     this.pdfCropAmount = ReadingDefaults.pdfCropAmount,
     this.pdfContrast = ReadingDefaults.pdfContrast,
     this.pdfPageLayout = ReadingDefaults.pdfPageLayout,
+    this.pdfInvertInDarkMode = ReadingDefaults.pdfInvertInDarkMode,
     this.margin = ReadingDefaults.margin,
     this.fontFamily = ReadingDefaults.fontFamily,
     this.paragraphSpacing = ReadingDefaults.paragraphSpacing,
@@ -91,6 +93,7 @@ class ReadingPreferences {
     double? pdfCropAmount,
     double? pdfContrast,
     String? pdfPageLayout,
+    bool? pdfInvertInDarkMode,
     double? margin,
     String? fontFamily,
     bool clearFontFamily = false,
@@ -127,6 +130,7 @@ class ReadingPreferences {
       pdfCropAmount: pdfCropAmount ?? this.pdfCropAmount,
       pdfContrast: pdfContrast ?? this.pdfContrast,
       pdfPageLayout: pdfPageLayout ?? this.pdfPageLayout,
+      pdfInvertInDarkMode: pdfInvertInDarkMode ?? this.pdfInvertInDarkMode,
       margin: margin ?? this.margin,
       fontFamily: clearFontFamily ? null : (fontFamily ?? this.fontFamily),
       paragraphSpacing: paragraphSpacing ?? this.paragraphSpacing,
@@ -183,6 +187,7 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
   static const _kPdfCropAmount = 'pdfCropAmount';
   static const _kPdfContrast = 'pdfContrast';
   static const _kPdfPageLayout = 'pdfPageLayout';
+  static const _kPdfInvertInDarkMode = 'pdfInvertInDarkMode';
   static const _kMargin = 'margin';
   static const _kFontFamily = 'fontFamily';
   static const _kParagraphSpacing = 'paragraphSpacing';
@@ -230,6 +235,8 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
           (prefs.getDouble(_kPdfContrast) ?? ReadingDefaults.pdfContrast)
               .clamp(1.0, 2.0),
       pdfPageLayout: _readPdfPageLayout(prefs),
+      pdfInvertInDarkMode: prefs.getBool(_kPdfInvertInDarkMode) ??
+          ReadingDefaults.pdfInvertInDarkMode,
       margin: prefs.getDouble(_kMargin) ?? ReadingDefaults.margin,
       // 未设置即 null，与 ReadingDefaults.fontFamily 一致，表示跟随系统字体。
       fontFamily: prefs.getString(_kFontFamily),
@@ -349,6 +356,11 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
     if (!const {'single', 'double'}.contains(value)) return;
     state = state.copyWith(pdfPageLayout: value);
     ref.read(sharedPreferencesProvider).setString(_kPdfPageLayout, value);
+  }
+
+  void updatePdfInvertInDarkMode(bool value) {
+    state = state.copyWith(pdfInvertInDarkMode: value);
+    ref.read(sharedPreferencesProvider).setBool(_kPdfInvertInDarkMode, value);
   }
 
   void updateMargin(double value) {
