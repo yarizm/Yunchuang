@@ -8,6 +8,8 @@ import '../../database/daos/book_reading_settings_dao.dart';
 import '../../providers/book_reading_settings_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/preferences_provider.dart';
+import '../../providers/ui_provider.dart';
+import '../../services/custom_font_service.dart';
 import '../../utils/app_orientation.dart';
 import '../../theme/reader_theme.dart';
 import '../../utils/font_utils.dart';
@@ -29,6 +31,12 @@ Future<void> showQuickSettingsPanel(
     final dao = ref.read(bookReadingSettingsDaoProvider);
     bookSettingsDao = dao;
     bookSettings = await dao.getForBook(bookId);
+  }
+  List<CustomFontEntry> customFonts = const [];
+  try {
+    customFonts = await ref.read(installedCustomFontsProvider.future);
+  } catch (_) {
+    customFonts = const [];
   }
   if (!context.mounted) return;
   final effectivePreferences = applyBookReadingSettings(
@@ -53,6 +61,7 @@ Future<void> showQuickSettingsPanel(
         usesBookSettings: bookSettings != null,
         isPdf: isPdf,
         currentMode: currentMode,
+        customFonts: customFonts,
         onModeChanged: onModeChanged,
       ),
     ),
@@ -68,6 +77,7 @@ class _QuickSettingsContent extends StatefulWidget {
   final bool usesBookSettings;
   final bool isPdf;
   final ReadingMode currentMode;
+  final List<CustomFontEntry> customFonts;
   final ValueChanged<ReadingMode>? onModeChanged;
 
   const _QuickSettingsContent({
@@ -79,6 +89,7 @@ class _QuickSettingsContent extends StatefulWidget {
     required this.usesBookSettings,
     required this.isPdf,
     required this.currentMode,
+    this.customFonts = const [],
     this.onModeChanged,
   });
 
@@ -99,6 +110,7 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
   late double _pdfCropAmount;
   late double _pdfContrast;
   late String _pdfPageLayout;
+  late bool _pdfInvertInDarkMode;
   late ReadingMode _readingMode;
   late double _margin;
   late double _topContentPadding;
@@ -131,6 +143,7 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
     _pdfCropAmount = widget.prefs.pdfCropAmount;
     _pdfContrast = widget.prefs.pdfContrast;
     _pdfPageLayout = widget.prefs.pdfPageLayout;
+    _pdfInvertInDarkMode = widget.globalPreferences.pdfInvertInDarkMode;
     _readingMode = widget.currentMode;
     _margin = widget.prefs.margin;
     _topContentPadding = widget.prefs.topContentPadding;
@@ -316,23 +329,51 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
                         children: [
                           Text('字体', style: theme.textTheme.titleSmall),
                           const Spacer(),
-                          DropdownButton<String?>(
-                            value: _fontFamily,
-                            hint: const Text('系统默认'),
-                            items: const [
-                              DropdownMenuItem(
-                                  value: null, child: Text('系统默认')),
-                              DropdownMenuItem(
-                                  value: 'serif', child: Text('衬线')),
-                              DropdownMenuItem(
-                                  value: 'sans-serif', child: Text('无衬线')),
-                              DropdownMenuItem(
-                                  value: 'monospace', child: Text('等宽')),
-                            ],
-                            onChanged: (v) {
-                              setState(() => _fontFamily = v);
-                              _updateBookOrGlobal(
-                                () => widget.notifier.updateFontFamily(v),
+                          Builder(
+                            builder: (_) {
+                              final uniqueCustomFonts = <CustomFontEntry>[];
+                              final seenFamilies = <String>{};
+                              for (final font in widget.customFonts) {
+                                if (seenFamilies.add(font.familyName)) {
+                                  uniqueCustomFonts.add(font);
+                                }
+                              }
+                              final validValues = <String?>{
+                                null,
+                                'serif',
+                                'sans-serif',
+                                'monospace',
+                                for (final font in uniqueCustomFonts)
+                                  font.familyName,
+                              };
+                              final selectedValue =
+                                  validValues.contains(_fontFamily)
+                                      ? _fontFamily
+                                      : null;
+                              return DropdownButton<String?>(
+                                value: selectedValue,
+                                hint: const Text('系统默认'),
+                                items: [
+                                  const DropdownMenuItem(
+                                      value: null, child: Text('系统默认')),
+                                  const DropdownMenuItem(
+                                      value: 'serif', child: Text('衬线')),
+                                  const DropdownMenuItem(
+                                      value: 'sans-serif', child: Text('无衬线')),
+                                  const DropdownMenuItem(
+                                      value: 'monospace', child: Text('等宽')),
+                                  for (final font in uniqueCustomFonts)
+                                    DropdownMenuItem(
+                                      value: font.familyName,
+                                      child: Text(font.displayName),
+                                    ),
+                                ],
+                                onChanged: (v) {
+                                  setState(() => _fontFamily = v);
+                                  _updateBookOrGlobal(
+                                    () => widget.notifier.updateFontFamily(v),
+                                  );
+                                },
                               );
                             },
                           ),
@@ -711,6 +752,23 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
                         ),
                       ],
                     ),
+                    if (widget.isPdf) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Text('暗色纸张反色', style: theme.textTheme.titleSmall),
+                          const Spacer(),
+                          Switch(
+                            key: const Key('quick-settings-pdf-invert-dark'),
+                            value: _pdfInvertInDarkMode,
+                            onChanged: (value) {
+                              setState(() => _pdfInvertInDarkMode = value);
+                              widget.notifier.updatePdfInvertInDarkMode(value);
+                            },
+                          ),
+                        ],
+                      ),
+                    ],
                     if (!widget.isPdf) ...[
                       const SizedBox(height: 8),
                       Row(
@@ -911,13 +969,11 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
   }
 
   void _applyPreferences(ReadingPreferences preferences) {
+    // 仅重置属于按书独立排版（BookReadingSettings）的字段；
+    // 亮度、行聚焦、点击翻页、PDF 暗色反色、横屏等均为全局设置，
+    // 在本面板中直接写入 notifier，不应用开窗旧快照覆盖。
     _fontSize = preferences.fontSize;
     _lineHeight = preferences.lineHeight;
-    _readingBrightness = preferences.readingBrightness;
-    _brightnessGestureEnabled = preferences.brightnessGestureEnabled;
-    _lineFocusEnabled = preferences.lineFocusEnabled;
-    _lineFocusLineCount = preferences.lineFocusLineCount;
-    _lineFocusDimAmount = preferences.lineFocusDimAmount;
     _margin = preferences.margin;
     _topContentPadding = preferences.topContentPadding;
     _paragraphSpacing = preferences.paragraphSpacing;
@@ -930,7 +986,6 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
     _pdfContrast = preferences.pdfContrast;
     _pdfPageLayout = preferences.pdfPageLayout;
     _pageTurnEffect = preferences.pageTurnEffect;
-    _tapToTurnPage = preferences.tapToTurnPage;
     _fontFamily = preferences.fontFamily;
   }
 

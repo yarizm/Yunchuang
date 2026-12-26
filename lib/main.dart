@@ -13,6 +13,7 @@ import 'providers/database_provider.dart';
 import 'providers/preferences_provider.dart';
 import 'providers/ui_provider.dart';
 import 'services/backup_service.dart';
+import 'services/custom_font_service.dart';
 import 'services/tts_media_session.dart';
 import 'utils/app_data_directory.dart';
 
@@ -35,6 +36,7 @@ void main() async {
   Directory? documentsDirectory;
   try {
     documentsDirectory = await appDataDirectory();
+    await CustomFontService(documentsDirectory).loadAllInstalledFonts();
   } catch (error, stackTrace) {
     developer.log(
       'Failed to resolve documents directory; custom background disabled',

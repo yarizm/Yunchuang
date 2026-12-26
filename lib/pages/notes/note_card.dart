@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import '../../database/app_database.dart';
+import '../../pages/reader/reader_highlights.dart';
 import '../../widgets/glass_container.dart';
 import '../../widgets/press_scale.dart';
 
@@ -42,13 +43,26 @@ class NoteCard extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           if (note.selectedText != null) ...[
-                            Text(
-                              note.selectedText!,
-                              maxLines: 2,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                                fontStyle: FontStyle.italic,
+                            Container(
+                              padding: const EdgeInsets.only(left: 10),
+                              decoration: BoxDecoration(
+                                border: Border(
+                                  left: BorderSide(
+                                    width: 3,
+                                    color: HighlightColor.fromStorage(
+                                      note.color,
+                                    ).swatch,
+                                  ),
+                                ),
+                              ),
+                              child: Text(
+                                note.selectedText!,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                  fontStyle: FontStyle.italic,
+                                ),
                               ),
                             ),
                             const SizedBox(height: 8),

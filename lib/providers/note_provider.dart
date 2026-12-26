@@ -2,11 +2,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/app_database.dart';
 import '../services/note_service.dart';
 import 'database_provider.dart';
+import 'webdav_provider.dart';
 
 final noteServiceProvider = Provider<NoteService>((ref) {
   return NoteService(
     ref.watch(noteDaoProvider),
     ref.watch(databaseProvider),
+    tombstoneStore: ref.watch(readingStateTombstoneStoreProvider),
   );
 });
 

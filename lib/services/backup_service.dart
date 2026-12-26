@@ -32,13 +32,14 @@ class BackupException implements Exception {
 
 /// Creates portable backups and stages validated restores.
 class BackupService {
-  /// v4 起多了 `backgrounds/`（用户自选的背景图）。
+  /// v4 起多了 `backgrounds/`（用户自选的背景图），v5 起多了 `fonts/`
+  /// （用户导入的本地自定义字体）。
   ///
   /// 光加目录本来不必动版本号，但导入时遇到不认识的条目是**硬失败**（见
   /// [_isAllowedEntry] 的调用处）。老版本装上新备份，与其报「备份包含不
-  /// 允许的文件: backgrounds/xxx.png」，不如让它在版本校验那一步就说清楚
+  /// 允许的文件: fonts/xxx.ttf」，不如让它在版本校验那一步就说清楚
   /// 是格式太新。
-  static const backupFormatVersion = 4;
+  static const backupFormatVersion = 5;
   static const _pendingDirectoryName = 'restore_pending';
   static const _restoreTransactionName = '.restore_transaction';
   static const _restorePlanName = 'plan.json';
@@ -63,6 +64,12 @@ class BackupService {
   /// 偏好里存的是文件名，目录和 preferences.json 一起进备份，换设备恢复后
   /// 两边还能对上——这正是当初不存绝对路径的原因。
   static const _backgroundsName = 'backgrounds';
+
+  /// 用户导入的本地字体目录，与 `CustomFontService.directoryName` 一致。
+  ///
+  /// 偏好与按书设置里存的是 `custom:<stem>`，字体文件本身不在数据库中，
+  /// 必须随备份一起导出与恢复，否则换设备后自定义字体会丢失。
+  static const _fontsName = 'fonts';
 
   /// 前缀命中就不进备份。
   ///
@@ -219,6 +226,10 @@ class BackupService {
       await _copyDirectory(
         Directory(p.join(appDir.path, _backgroundsName)),
         Directory(p.join(payloadDir.path, _backgroundsName)),
+      );
+      await _copyDirectory(
+        Directory(p.join(appDir.path, _fontsName)),
+        Directory(p.join(payloadDir.path, _fontsName)),
       );
 
       final zipPath = p.join(targetDir.path, 'backup_$timestamp.zip');
@@ -458,7 +469,8 @@ class BackupService {
         name.startsWith('books/') ||
         name.startsWith('covers/') ||
         name.startsWith('dictionaries/') ||
-        name.startsWith('$_backgroundsName/');
+        name.startsWith('$_backgroundsName/') ||
+        name.startsWith('$_fontsName/');
   }
 
   /// 整目录拷进 payload。目录不存在就跳过——没设过自定义背景是常态。
@@ -671,6 +683,7 @@ class BackupService {
     'covers',
     'dictionaries',
     _backgroundsName,
+    _fontsName,
   ];
 
   static bool _exists(String path) =>

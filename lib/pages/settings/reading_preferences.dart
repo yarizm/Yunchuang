@@ -1,6 +1,11 @@
+import 'dart:io';
+
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/preferences_provider.dart';
+import '../../providers/ui_provider.dart';
+import '../../services/custom_font_service.dart';
 import '../../utils/app_orientation.dart';
 import '../../theme/reader_theme.dart';
 import '../../widgets/glass_container.dart';
@@ -230,6 +235,11 @@ class ReadingPreferencesPage extends ConsumerWidget {
               ],
             ),
           ),
+          const SizedBox(height: 16),
+          _FontSettingsCard(
+            selectedFontFamily: prefs.fontFamily,
+            onFontSelected: notifier.updateFontFamily,
+          ),
           GlassContainer.stable(
             padding: const EdgeInsets.all(20),
             margin: const EdgeInsets.only(bottom: 16),
@@ -324,6 +334,145 @@ class ReadingPreferencesPage extends ConsumerWidget {
                 ],
               ],
             ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _FontSettingsCard extends ConsumerWidget {
+  final String? selectedFontFamily;
+  final ValueChanged<String?> onFontSelected;
+
+  const _FontSettingsCard({
+    required this.selectedFontFamily,
+    required this.onFontSelected,
+  });
+
+  Future<void> _importFont(BuildContext context, WidgetRef ref) async {
+    final service = ref.read(customFontServiceProvider);
+    if (service == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('当前环境无法访问字体存储目录')),
+      );
+      return;
+    }
+    try {
+      final picked = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: const ['ttf', 'otf'],
+      );
+      final path = picked?.files.firstOrNull?.path;
+      if (path == null || path.isEmpty || !context.mounted) return;
+      final entry = await service.importFont(File(path));
+      ref.invalidate(installedCustomFontsProvider);
+      onFontSelected(entry.familyName);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已导入字体：${entry.displayName}')),
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导入字体失败：$error')),
+      );
+    }
+  }
+
+  Future<void> _deleteFont(
+    BuildContext context,
+    WidgetRef ref,
+    CustomFontEntry entry,
+  ) async {
+    final service = ref.read(customFontServiceProvider);
+    if (service == null) return;
+    try {
+      await service.deleteFont(entry);
+      if (selectedFontFamily == entry.familyName) {
+        onFontSelected(null);
+      }
+      ref.invalidate(installedCustomFontsProvider);
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('已删除字体：${entry.displayName}')),
+      );
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('删除字体失败：$error')),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final customFonts =
+        ref.watch(installedCustomFontsProvider).valueOrNull ?? const [];
+    final canImport = ref.watch(customFontServiceProvider) != null;
+
+    const builtinOptions = <(String?, String)>[
+      (null, '系统默认'),
+      ('serif', '衬线'),
+      ('sans-serif', '无衬线'),
+      ('monospace', '等宽'),
+    ];
+
+    return GlassContainer.stable(
+      padding: const EdgeInsets.all(20),
+      margin: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('正文字体', style: theme.textTheme.titleSmall),
+                    const SizedBox(height: 2),
+                    Text(
+                      '支持导入本地 .ttf / .otf 字体文件',
+                      style: theme.textTheme.bodySmall,
+                    ),
+                  ],
+                ),
+              ),
+              FilledButton.tonalIcon(
+                key: const Key('import-custom-font-button'),
+                onPressed: canImport ? () => _importFont(context, ref) : null,
+                icon: const Icon(Icons.upload_file_rounded, size: 18),
+                label: const Text('导入字体'),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: [
+              for (final option in builtinOptions)
+                ChoiceChip(
+                  label: Text(option.$2),
+                  selected: selectedFontFamily == option.$1,
+                  onSelected: (selected) {
+                    if (selected) onFontSelected(option.$1);
+                  },
+                ),
+              for (final font in customFonts)
+                InputChip(
+                  key: ValueKey('custom-font-chip-${font.fileName}'),
+                  label: Text(font.displayName),
+                  selected: selectedFontFamily == font.familyName,
+                  onSelected: (selected) {
+                    if (selected) onFontSelected(font.familyName);
+                  },
+                  onDeleted: () => _deleteFont(context, ref, font),
+                  deleteButtonTooltipMessage: '删除字体',
+                ),
+            ],
           ),
         ],
       ),

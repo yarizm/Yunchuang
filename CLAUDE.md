@@ -100,7 +100,7 @@ Provider 覆盖链：`main()` 中通过 `overrideWithValue` 注入 `SharedPrefer
 
 ## 数据库
 
-Drift ORM（`drift` + `sqlite3_flutter_libs`），数据库文件 `reading_offline.db` 在应用文档目录（**沿用旧名，不随项目更名**，理由见 `BackupService._databaseName` 注释）。**当前 `schemaVersion = 20`**。
+Drift ORM（`drift` + `sqlite3_flutter_libs`），数据库文件 `reading_offline.db` 在应用文档目录（**沿用旧名，不随项目更名**，理由见 `BackupService._databaseName` 注释）。**当前 `schemaVersion = 21`**。
 
 **21 张实体表**：
 
@@ -242,7 +242,7 @@ UI 在 `widgets/ai_chat_panel.dart`（阅读器内嵌）和 `pages/ai/ai_chat_pa
 
 四种样式（`models/reading_background.dart` 的 `AppBackgroundStyle`）：`solid` / `gradient`（由主题强调色推出）/ `illustration`（内置 `assets/home_bg.png`）/ `custom`（用户自选图）。浓度由 `backgroundIntensity` 控制，`0` 等价于纯色且完全不建装饰层。阅读器那层传 `animationEnabled: false`；被推入页面盖住的页面由 Overlay 关掉 TickerMode，动画自然停。
 
-自定义背景图由 `services/background_image_service.dart` 管理：长边缩到 2160px，落在应用目录的 `backgrounds/` 下。**偏好里只存文件名，不存绝对路径**——文档目录的绝对路径在重装、换设备、恢复备份后都会变。目录随备份一起导出（`backupFormatVersion` 因此升到 4），和 `preferences.json` 里的文件名重新对上。
+自定义背景图由 `services/background_image_service.dart` 管理：长边缩到 2160px，落在应用目录的 `backgrounds/` 下。**偏好里只存文件名，不存绝对路径**——文档目录的绝对路径在重装、换设备、恢复备份后都会变。目录随备份一起导出（v4 起含 `backgrounds/`，v5 起新增自定义本地字体目录 `fonts/`），和 `preferences.json` 里的配置重新对上。
 
 设置界面的预览统一走 `reader_theme.dart` 的 `readerPreviewColors`，主题解析统一走 `AppTheme.resolve`。此前「阅读偏好」页和阅读器快捷设置各写死了一组预览色（sepia `#F5F0E1`、dark `#1E1E1E`），和三套主题真正的 surface（`#FFFBF0`、`#2D2D2D`）对不上——预览显示的从来就不是实际读到的颜色。新增预览时用这两个函数，不要再写第三份。
 
@@ -263,7 +263,7 @@ UI 在 `widgets/ai_chat_panel.dart`（阅读器内嵌）和 `pages/ai/ai_chat_pa
 
 ## 测试
 
-126 个测试文件，覆盖 database / models / pages / parsers / providers / services / utils / widgets。提交前应确保 `flutter analyze` 无告警、`flutter test` 全绿。
+138 个测试文件，覆盖 database / models / pages / parsers / providers / services / utils / widgets。提交前应确保 `flutter analyze` 无告警、`flutter test` 全绿。
 
 性能相关测试（`reader_performance_test.dart`、`home_shelf_performance_test.dart`）约束重建次数，修改阅读器或书架渲染逻辑时容易触发失败，需认真对待而非直接调整阈值。另见 `PERFORMANCE.md`。
 

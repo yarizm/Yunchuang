@@ -74,7 +74,7 @@ class AppDatabase extends _$AppDatabase {
       : super(NativeDatabase.createInBackground(file));
 
   @override
-  int get schemaVersion => 20;
+  int get schemaVersion => 21;
 
   /// Create FTS5 virtual tables for full-text search.
   /// FTS5 tables cannot be declared in @DriftDatabase, so they are created
@@ -579,7 +579,7 @@ class AppDatabase extends _$AppDatabase {
   static const _noteColumns =
       'SELECT n.id, n.book_id, n.chapter_id, n.selected_text, n.content,'
       ' n.page_number, n.position_start, n.position_end,'
-      ' n.created_at, n.updated_at, n.type';
+      ' n.created_at, n.updated_at, n.type, n.color';
 
   static Book _mapBook(QueryRow row) => Book(
         id: row.read<int>('id'),
@@ -610,6 +610,7 @@ class AppDatabase extends _$AppDatabase {
         createdAt: row.read<DateTime>('created_at'),
         updatedAt: row.read<DateTime>('updated_at'),
         type: row.read<String>('type'),
+        color: row.read<String?>('color'),
       );
 
   static ChapterSearchResult _mapChapterResult(QueryRow row) =>
@@ -916,7 +917,7 @@ class AppDatabase extends _$AppDatabase {
             ));
             await m.alterTable(TableMigration(
               notes,
-              newColumns: [notes.type],
+              newColumns: [notes.type, notes.color],
             ));
             await m.alterTable(TableMigration(noteTags));
             await m.alterTable(TableMigration(noteRelations));
@@ -1094,6 +1095,11 @@ class AppDatabase extends _$AppDatabase {
           // 书多时这一步不快，但只在升级到 20 时跑一次。
           if (from < 20 && !await _tableExists('chapters_trigram')) {
             await createChaptersTrigram();
+          }
+          if (from < 21 &&
+              await _tableExists('notes') &&
+              !await _columnExists('notes', 'color')) {
+            await m.addColumn(notes, notes.color);
           }
         },
         beforeOpen: (details) async {

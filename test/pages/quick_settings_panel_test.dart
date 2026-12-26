@@ -8,6 +8,8 @@ import 'package:yunchuang/pages/reader/format_reader.dart';
 import 'package:yunchuang/pages/reader/quick_settings_panel.dart';
 import 'package:yunchuang/providers/database_provider.dart';
 import 'package:yunchuang/providers/preferences_provider.dart';
+import 'package:yunchuang/providers/ui_provider.dart';
+import 'package:yunchuang/services/custom_font_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -201,6 +203,109 @@ void main() {
       tester.getBottomLeft(preview).dy,
       lessThan(tester.getTopLeft(indent).dy),
     );
+  });
+
+  testWidgets('去重重复自定义字体且恢复全局排版不回弹已切换的全局开关', (tester) async {
+    tester.view.physicalSize = const Size(393, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    SharedPreferences.setMockInitialValues({
+      'pdfInvertInDarkMode': true,
+      'fontFamily': 'custom:DupFont',
+    });
+    final prefs = await SharedPreferences.getInstance();
+    final database = AppDatabase.connect(NativeDatabase.memory());
+    addTearDown(database.close);
+    final bookId = await database.into(database.books).insert(
+          BooksCompanion.insert(
+            title: 'PDF 独立设置',
+            filePath: 'sample.pdf',
+            format: 'pdf',
+            fileSize: 1,
+          ),
+        );
+    await BookReadingSettingsDao(database).save(
+      bookId: bookId,
+      fontSize: 18,
+      lineHeight: 1.6,
+      margin: 16,
+      fontFamily: 'custom:DupFont',
+      paragraphSpacing: 12,
+      letterSpacing: 0,
+      wordSpacing: 0,
+      boldText: false,
+      textAlignment: 'start',
+      paragraphIndent: 0,
+      pdfCropAmount: 0.1,
+      pdfContrast: 1.2,
+      pdfPageLayout: 'single',
+      topContentPadding: 0,
+      pageTurnEffect: 'slide',
+    );
+
+    const duplicateFonts = [
+      CustomFontEntry(
+        familyName: 'custom:DupFont',
+        displayName: 'DupFont',
+        fileName: 'DupFont.ttf',
+        filePath: '/tmp/DupFont.ttf',
+      ),
+      CustomFontEntry(
+        familyName: 'custom:DupFont',
+        displayName: 'DupFont',
+        fileName: 'DupFont.otf',
+        filePath: '/tmp/DupFont.otf',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(prefs),
+          databaseProvider.overrideWithValue(database),
+          installedCustomFontsProvider.overrideWith(
+            (ref) async => duplicateFonts,
+          ),
+        ],
+        child: MaterialApp(
+          home: _QuickSettingsHost(bookId: bookId, isPdf: true),
+        ),
+      ),
+    );
+
+    // 1. 重复 familyName 不应触发 DropdownButton 断言崩溃。
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+
+    // 2. 在面板内关闭「暗色纸张反色」（全局开关），再点击「跟随全局」恢复按书设置。
+    final invertSwitch =
+        find.byKey(const Key('quick-settings-pdf-invert-dark'));
+    await tester.ensureVisible(invertSwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(invertSwitch).value, isTrue);
+
+    await tester.tap(invertSwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(invertSwitch).value, isFalse);
+    expect(prefs.getBool('pdfInvertInDarkMode'), isFalse);
+
+    final globalScope = find.text('跟随全局');
+    await tester.ensureVisible(globalScope);
+    await tester.pumpAndSettle();
+    await tester.tap(globalScope);
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const Key('confirm-reset-book-reading-settings')),
+    );
+    await tester.pumpAndSettle();
+
+    // 恢复按书排版后，已关闭的全局「暗色纸张反色」开关不应被旧快照回弹成 true。
+    await tester.ensureVisible(invertSwitch);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(invertSwitch).value, isFalse);
   });
 }
 

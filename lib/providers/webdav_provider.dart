@@ -79,6 +79,15 @@ final autoBackupServiceProvider = Provider<AutoBackupService>((ref) {
   );
 });
 
+final readingStateTombstoneStoreProvider =
+    Provider<ReadingStateTombstoneStore?>((ref) {
+  try {
+    return ReadingStateTombstoneStore(ref.watch(sharedPreferencesProvider));
+  } on UnimplementedError {
+    return null;
+  }
+});
+
 final readingStateSyncServiceProvider =
     Provider<ReadingStateSyncService>((ref) {
   return ReadingStateSyncService(
@@ -86,5 +95,14 @@ final readingStateSyncServiceProvider =
     bookDao: ref.watch(bookDaoProvider),
     progressDao: ref.watch(progressDaoProvider),
     noteDao: ref.watch(noteDaoProvider),
+    tombstoneStore: ref.watch(readingStateTombstoneStoreProvider),
+  );
+});
+
+final autoReadingStateSyncServiceProvider =
+    Provider<AutoReadingStateSyncService>((ref) {
+  return AutoReadingStateSyncService(
+    preferences: ref.watch(sharedPreferencesProvider),
+    syncService: ref.watch(readingStateSyncServiceProvider),
   );
 });

@@ -10,7 +10,9 @@ import 'theme/app_motion.dart';
 import 'theme/app_theme.dart';
 import 'utils/app_orientation.dart';
 import 'providers/database_provider.dart';
+import 'providers/note_provider.dart';
 import 'providers/preferences_provider.dart';
+import 'providers/reading_stats_provider.dart';
 import 'providers/webdav_provider.dart';
 import 'widgets/animated_branch_container.dart';
 import 'widgets/app_background.dart';
@@ -125,6 +127,16 @@ class _MainShellState extends ConsumerState<MainShell> {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
       final config = ref.read(webDavConfigProvider);
+      final syncResult = await ref
+          .read(autoReadingStateSyncServiceProvider)
+          .syncIfEnabled(config);
+      if (mounted && syncResult != null && syncResult.hasLocalChanges) {
+        ref.invalidate(allNotesProvider);
+        ref.invalidate(allReadingProgressProvider);
+        ref.invalidate(readingStatsProvider);
+        ref.invalidate(readingHeatmapProvider);
+      }
+      if (!mounted) return;
       await ref.read(autoBackupServiceProvider).runIfDue(config);
     });
   }

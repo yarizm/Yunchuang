@@ -15,8 +15,10 @@ import '../../providers/book_reading_settings_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/note_provider.dart';
 import '../../providers/preferences_provider.dart';
+import '../../providers/reading_stats_provider.dart';
 import '../../providers/search_provider.dart';
 import '../../providers/translation_provider.dart';
+import '../../providers/webdav_provider.dart';
 import '../../models/reading_defaults.dart';
 import '../../utils/app_orientation.dart';
 import '../../utils/sentence_splitter.dart';
@@ -781,11 +783,39 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         stackTrace: stackTrace,
       );
     }
+    _triggerSilentReadingStateSync();
     if (!mounted) return;
     setState(() => _allowPop = true);
     await WidgetsBinding.instance.endOfFrame;
     if (mounted) {
       Navigator.of(context, rootNavigator: true).pop();
+    }
+  }
+
+  void _triggerSilentReadingStateSync() {
+    if (!mounted) return;
+    try {
+      final config = ref.read(webDavConfigProvider);
+      final autoSync = ref.read(autoReadingStateSyncServiceProvider);
+      if (!autoSync.enabled || !config.isComplete) return;
+      final container = ProviderScope.containerOf(context, listen: false);
+      final bookId = widget.bookId;
+      unawaited(
+        autoSync.syncIfEnabled(config).then((result) {
+          if (result == null || !result.hasLocalChanges) return;
+          try {
+            container.invalidate(allNotesProvider);
+            container.invalidate(notesForBookProvider(bookId));
+            container.invalidate(allReadingProgressProvider);
+            container.invalidate(readingStatsProvider);
+            container.invalidate(readingHeatmapProvider);
+          } catch (_) {
+            // 容器在测试销毁等场景已关闭时静默跳过。
+          }
+        }),
+      );
+    } catch (_) {
+      // 未配置偏好或测试环境未注入 WebDAV Provider 时静默跳过。
     }
   }
 
@@ -1055,14 +1085,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     final dao = ref.read(noteDaoProvider);
     final existing = await dao.bookmarkFor(widget.bookId, chapterId);
     if (existing != null) {
-      await dao.deleteNote(existing.id);
+      await ref.read(noteServiceProvider).deleteNote(existing.id);
       if (mounted) setState(() => _isBookmarked = false);
     } else {
-      await dao.addBookmark(
-        bookId: widget.bookId,
-        chapterId: chapterId,
-        position: _controller.scrollPosition,
-      );
+      await ref.read(noteServiceProvider).addBookmark(
+            bookId: widget.bookId,
+            chapterId: chapterId,
+            position: _controller.scrollPosition,
+          );
       if (mounted) setState(() => _isBookmarked = true);
     }
   }
@@ -1132,7 +1162,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       onBookmarkSelected: (idx, pos) =>
           _goToChapterFromNavigation(idx, position: pos),
       onBookmarkDeleted: (noteId) async {
-        await noteDao.deleteNote(noteId);
+        await noteService.deleteNote(noteId);
         if (!mounted) return;
         _invalidateNoteProviders();
         await _refreshBookmarkState();
@@ -1142,6 +1172,18 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         return notes.where((note) => note.type != 'bookmark').toList();
       },
       onNoteSelected: (note) {
+        if (note.chapterId == null && note.pageNumber == null) {
+          unawaited(
+            Navigator.of(context, rootNavigator: true)
+                .push<void>(
+              GlassPageRoute(builder: (_) => NoteEditor(noteId: note.id)),
+            )
+                .then((_) {
+              if (mounted) _invalidateNoteProviders();
+            }),
+          );
+          return;
+        }
         final locator = ReaderLocator(
           bookId: widget.bookId,
           chapterId: note.chapterId,
@@ -1231,6 +1273,13 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     await ReaderOverlays.showAnnotationSheet(
       context,
       note: note,
+      onColorChanged: (color) async {
+        await service.updateNote(
+          noteId: note.id,
+          color: color.storageValue,
+        );
+        if (mounted) _invalidateNoteProviders();
+      },
       onEdit: () async {
         if (!mounted) return;
         await Navigator.of(context, rootNavigator: true).push<void>(
@@ -1267,6 +1316,42 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     await _loadPdfPageContent(pageIndex);
     if (!mounted) return;
     await _openVocabulary(selectedText, 0, pageIndex);
+  }
+
+  Future<void> _handlePdfNote(
+    String selectedText,
+    int pageIndex,
+  ) async {
+    if (!mounted || pageIndex < 0 || pageIndex >= _chapters.length) return;
+    final quote = selectedText.trim();
+    if (quote.isEmpty) return;
+    final noteService = ref.read(noteServiceProvider);
+    final noteId = await noteService.createNote(
+      bookId: widget.bookId,
+      chapterId: _chapters[pageIndex].id,
+      type: 'note',
+      selectedText: quote,
+      content: '',
+      pageNumber: pageIndex,
+    );
+    if (!mounted) return;
+    _invalidateNoteProviders();
+    await Navigator.of(context, rootNavigator: true).push<void>(
+      GlassPageRoute(builder: (_) => NoteEditor(noteId: noteId)),
+    );
+    if (mounted) _invalidateNoteProviders();
+  }
+
+  Future<void> _handlePdfAi(
+    String selectedText,
+    int pageIndex,
+  ) async {
+    if (!mounted || pageIndex < 0 || pageIndex >= _chapters.length) return;
+    final quote = selectedText.trim();
+    if (quote.isEmpty) return;
+    await _loadPdfPageContent(pageIndex);
+    if (!mounted) return;
+    _showAiPanel(null, quote);
   }
 
   Future<void> _openVocabulary(
@@ -1398,12 +1483,18 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       data: paperTheme,
       child: PreferredAppBackground(
         animationEnabled: false,
-        child: _buildContent(context),
+        child: _buildContent(
+          context,
+          isDarkPaper: paperTheme.brightness == Brightness.dark,
+        ),
       ),
     );
   }
 
-  Widget _buildContent(BuildContext context) {
+  Widget _buildContent(
+    BuildContext context, {
+    required bool isDarkPaper,
+  }) {
     if (_loading) {
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
@@ -1571,6 +1662,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   chapter,
                   readingMode: readerState.readingMode,
                   ttsHighlight: readerState.ttsHighlight,
+                  isDarkPaper: isDarkPaper,
                 ),
               ),
               _buildNextChapterButton(readerState.chapterIndex),
@@ -1597,12 +1689,14 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     Chapter chapter, {
     required ReadingMode readingMode,
     required TtsHighlight? ttsHighlight,
+    required bool isDarkPaper,
   }) {
     final reader = _buildReaderWidget(
       content,
       chapter,
       readingMode: readingMode,
       ttsHighlight: ttsHighlight,
+      isDarkPaper: isDarkPaper,
     );
 
     if (readingMode != ReadingMode.page || _book?.format == 'pdf') {
@@ -1661,6 +1755,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     Chapter chapter, {
     required ReadingMode readingMode,
     required TtsHighlight? ttsHighlight,
+    required bool isDarkPaper,
   }) {
     final chapterIndex = _controller.currentChapterIndex;
     final readingPreferences =
@@ -1675,11 +1770,16 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         initialPage: _controller.currentChapterIndex,
         cropAmount: readingPreferences.pdfCropAmount,
         contrast: readingPreferences.pdfContrast,
+        invertColors: isDarkPaper && readingPreferences.pdfInvertInDarkMode,
         enableDoublePage: readingPreferences.pdfPageLayout == 'double',
+        onNoteAction: (text, pageIndex) =>
+            unawaited(_handlePdfNote(text, pageIndex)),
         onVocabularyAction: (text, pageIndex) =>
             unawaited(_handlePdfVocabulary(text, pageIndex)),
         onTranslateAction:
             translationEnabled ? (text, _) => _handleTranslation(text) : null,
+        onAiAction: (text, pageIndex) =>
+            unawaited(_handlePdfAi(text, pageIndex)),
         onPageChanged: (pageIndex) {
           if (mounted && pageIndex != _controller.currentChapterIndex) {
             _stopTtsForManualChapterNavigation();

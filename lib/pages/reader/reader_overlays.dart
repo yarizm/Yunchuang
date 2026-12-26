@@ -10,6 +10,7 @@ import '../../widgets/glass_container.dart';
 import '../../widgets/tts_control_panel.dart';
 import '../notes/note_editor.dart';
 import 'reader_controller.dart';
+import 'reader_highlights.dart';
 import '../../theme/glass_page_route.dart';
 
 class ReaderOverlays {
@@ -425,124 +426,193 @@ class ReaderOverlays {
     required Note note,
     required Future<void> Function() onEdit,
     required Future<void> Function() onDelete,
+    Future<void> Function(HighlightColor color)? onColorChanged,
   }) async {
     final hasCommentary = note.content?.trim().isNotEmpty ?? false;
     final isPlainHighlight = note.type == 'highlight' && !hasCommentary;
+    var selectedColor = HighlightColor.fromStorage(note.color);
     final action = await showModalBottomSheet<String>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
       builder: (sheetContext) {
-        final theme = Theme.of(sheetContext);
-        final quote = note.selectedText?.trim();
-        return SafeArea(
-          top: false,
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.65,
-            ),
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
+        return StatefulBuilder(
+          builder: (sheetContext, setSheetState) {
+            final theme = Theme.of(sheetContext);
+            final quote = note.selectedText?.trim();
+            return SafeArea(
+              top: false,
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxHeight: MediaQuery.sizeOf(sheetContext).height * 0.65,
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 4, 24, 16),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(
-                        child: Text(
-                          isPlainHighlight ? '划线' : '笔记',
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        tooltip: '关闭',
-                        onPressed: () => Navigator.of(sheetContext).pop(),
-                        icon: const Icon(Icons.close_rounded),
-                      ),
-                    ],
-                  ),
-                  if (quote != null && quote.isNotEmpty) ...[
-                    const SizedBox(height: 8),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Container(
-                              width: double.infinity,
-                              padding: const EdgeInsets.all(12),
-                              decoration: BoxDecoration(
-                                color: theme.colorScheme.surfaceContainerHigh,
-                                borderRadius: BorderRadius.circular(12),
-                              ),
-                              child: SelectableText(
-                                quote,
-                                style: theme.textTheme.bodyMedium?.copyWith(
-                                  fontStyle: FontStyle.italic,
-                                  height: 1.6,
-                                ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              isPlainHighlight ? '划线' : '笔记',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
                               ),
                             ),
-                            if (hasCommentary) ...[
-                              const SizedBox(height: 12),
-                              SelectableText(
-                                note.content!.trim(),
-                                style: theme.textTheme.bodyLarge?.copyWith(
-                                  height: 1.6,
+                          ),
+                          IconButton(
+                            tooltip: '关闭',
+                            onPressed: () => Navigator.of(sheetContext).pop(),
+                            icon: const Icon(Icons.close_rounded),
+                          ),
+                        ],
+                      ),
+                      if (onColorChanged != null) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Text(
+                              '颜色',
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            for (final color in HighlightColor.values)
+                              Padding(
+                                padding: const EdgeInsets.only(right: 10),
+                                child: Tooltip(
+                                  message: color.label,
+                                  child: InkWell(
+                                    key: Key(
+                                      'annotation-color-${color.storageValue}',
+                                    ),
+                                    customBorder: const CircleBorder(),
+                                    onTap: () async {
+                                      if (selectedColor == color) return;
+                                      setSheetState(
+                                        () => selectedColor = color,
+                                      );
+                                      await onColorChanged(color);
+                                    },
+                                    child: Container(
+                                      width: 28,
+                                      height: 28,
+                                      decoration: BoxDecoration(
+                                        color: color.swatch,
+                                        shape: BoxShape.circle,
+                                        border: Border.all(
+                                          color: selectedColor == color
+                                              ? theme.colorScheme.onSurface
+                                              : Colors.transparent,
+                                          width: 2,
+                                        ),
+                                      ),
+                                      child: selectedColor == color
+                                          ? const Icon(
+                                              Icons.check_rounded,
+                                              size: 16,
+                                              color: Colors.black87,
+                                            )
+                                          : null,
+                                    ),
+                                  ),
                                 ),
                               ),
-                            ],
                           ],
                         ),
-                      ),
-                    ),
-                  ] else if (hasCommentary) ...[
-                    const SizedBox(height: 8),
-                    Flexible(
-                      child: SingleChildScrollView(
-                        child: SelectableText(
-                          note.content!.trim(),
-                          style: theme.textTheme.bodyLarge?.copyWith(
-                            height: 1.6,
+                      ],
+                      if (quote != null && quote.isNotEmpty) ...[
+                        const SizedBox(height: 10),
+                        Flexible(
+                          child: SingleChildScrollView(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Container(
+                                  width: double.infinity,
+                                  padding: const EdgeInsets.all(12),
+                                  decoration: BoxDecoration(
+                                    color:
+                                        theme.colorScheme.surfaceContainerHigh,
+                                    borderRadius: BorderRadius.circular(12),
+                                    border: Border(
+                                      left: BorderSide(
+                                        color: selectedColor.swatch,
+                                        width: 3.5,
+                                      ),
+                                    ),
+                                  ),
+                                  child: SelectableText(
+                                    quote,
+                                    style: theme.textTheme.bodyMedium?.copyWith(
+                                      fontStyle: FontStyle.italic,
+                                      height: 1.6,
+                                    ),
+                                  ),
+                                ),
+                                if (hasCommentary) ...[
+                                  const SizedBox(height: 12),
+                                  SelectableText(
+                                    note.content!.trim(),
+                                    style: theme.textTheme.bodyLarge?.copyWith(
+                                      height: 1.6,
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
                           ),
                         ),
-                      ),
-                    ),
-                  ],
-                  const SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
-                    children: [
-                      TextButton.icon(
-                        key: const Key('reader-annotation-delete'),
-                        onPressed: () =>
-                            Navigator.of(sheetContext).pop('delete'),
-                        icon: Icon(
-                          Icons.delete_outline_rounded,
-                          size: 18,
-                          color: theme.colorScheme.error,
+                      ] else if (hasCommentary) ...[
+                        const SizedBox(height: 8),
+                        Flexible(
+                          child: SingleChildScrollView(
+                            child: SelectableText(
+                              note.content!.trim(),
+                              style: theme.textTheme.bodyLarge?.copyWith(
+                                height: 1.6,
+                              ),
+                            ),
+                          ),
                         ),
-                        label: Text(
-                          isPlainHighlight ? '删除划线' : '删除笔记',
-                          style: TextStyle(color: theme.colorScheme.error),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      FilledButton.tonalIcon(
-                        key: const Key('reader-annotation-edit'),
-                        onPressed: () => Navigator.of(sheetContext).pop('edit'),
-                        icon: const Icon(Icons.edit_note_rounded, size: 18),
-                        label: Text(hasCommentary ? '编辑笔记' : '写批注'),
+                      ],
+                      const SizedBox(height: 16),
+                      Row(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          TextButton.icon(
+                            key: const Key('reader-annotation-delete'),
+                            onPressed: () =>
+                                Navigator.of(sheetContext).pop('delete'),
+                            icon: Icon(
+                              Icons.delete_outline_rounded,
+                              size: 18,
+                              color: theme.colorScheme.error,
+                            ),
+                            label: Text(
+                              isPlainHighlight ? '删除划线' : '删除笔记',
+                              style: TextStyle(color: theme.colorScheme.error),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          FilledButton.tonalIcon(
+                            key: const Key('reader-annotation-edit'),
+                            onPressed: () =>
+                                Navigator.of(sheetContext).pop('edit'),
+                            icon: const Icon(Icons.edit_note_rounded, size: 18),
+                            label: Text(hasCommentary ? '编辑笔记' : '写批注'),
+                          ),
+                        ],
                       ),
                     ],
                   ),
-                ],
+                ),
               ),
-            ),
-          ),
+            );
+          },
         );
       },
     );

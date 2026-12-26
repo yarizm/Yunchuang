@@ -651,6 +651,66 @@ void main() {
     );
   });
 
+  test('自定义字体随备份导出并恢复', () async {
+    final fonts = Directory(p.join(tempDirectory.path, 'fonts'));
+    await fonts.create(recursive: true);
+    const fontBytes = [0x00, 0x01, 0x00, 0x00, 0x00, 0x0C];
+    final customFont = File(p.join(fonts.path, 'LXGWWenKai.ttf'));
+    await customFont.writeAsBytes(fontBytes);
+
+    final service = BackupService(
+      database: database,
+      appDirectoryProvider: () async => tempDirectory,
+    );
+    final archivePath = await service.exportBackup();
+
+    final archive =
+        ZipDecoder().decodeBytes(await File(archivePath).readAsBytes());
+    expect(
+      archive.files.map((file) => file.name),
+      contains('fonts/LXGWWenKai.ttf'),
+    );
+    final manifestEntry = archive.files.singleWhere(
+      (file) => file.name == 'manifest.json',
+    );
+    final manifest = jsonDecode(utf8.decode(manifestEntry.content as List<int>))
+        as Map<String, dynamic>;
+    expect(manifest['formatVersion'], BackupService.backupFormatVersion);
+
+    await fonts.delete(recursive: true);
+
+    expect(
+        (await service.importBackup(archivePath)).status, RestoreStatus.staged);
+    expect(
+      (await BackupService.applyPendingRestore(
+        appDirectoryProvider: () async => tempDirectory,
+      ))
+          .status,
+      RestoreStatus.applied,
+    );
+
+    final restored = File(
+      p.join(tempDirectory.path, 'fonts', 'LXGWWenKai.ttf'),
+    );
+    expect(await restored.exists(), isTrue);
+    expect(await restored.readAsBytes(), fontBytes);
+  });
+
+  test('未导入自定义字体时备份里不出现 fonts 目录', () async {
+    final service = BackupService(
+      database: database,
+      appDirectoryProvider: () async => tempDirectory,
+    );
+    final archivePath = await service.exportBackup();
+
+    final archive =
+        ZipDecoder().decodeBytes(await File(archivePath).readAsBytes());
+    expect(
+      archive.files.where((file) => file.name.startsWith('fonts/')),
+      isEmpty,
+    );
+  });
+
   test('cleanupStaleBackups 清理超时的残留压缩包与临时目录并保留新文件', () async {
     final now = DateTime.fromMillisecondsSinceEpoch(1800000000000);
     final oldTs = now.subtract(const Duration(hours: 3)).millisecondsSinceEpoch;

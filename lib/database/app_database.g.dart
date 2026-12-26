@@ -5417,6 +5417,11 @@ class $NotesTable extends Notes with TableInfo<$NotesTable, Note> {
       type: DriftSqlType.string,
       requiredDuringInsert: false,
       defaultValue: const Constant('note'));
+  static const VerificationMeta _colorMeta = const VerificationMeta('color');
+  @override
+  late final GeneratedColumn<String> color = GeneratedColumn<String>(
+      'color', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   @override
   List<GeneratedColumn> get $columns => [
         id,
@@ -5429,7 +5434,8 @@ class $NotesTable extends Notes with TableInfo<$NotesTable, Note> {
         positionEnd,
         createdAt,
         updatedAt,
-        type
+        type,
+        color
       ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -5494,6 +5500,10 @@ class $NotesTable extends Notes with TableInfo<$NotesTable, Note> {
       context.handle(
           _typeMeta, type.isAcceptableOrUnknown(data['type']!, _typeMeta));
     }
+    if (data.containsKey('color')) {
+      context.handle(
+          _colorMeta, color.isAcceptableOrUnknown(data['color']!, _colorMeta));
+    }
     return context;
   }
 
@@ -5525,6 +5535,8 @@ class $NotesTable extends Notes with TableInfo<$NotesTable, Note> {
           .read(DriftSqlType.dateTime, data['${effectivePrefix}updated_at'])!,
       type: attachedDatabase.typeMapping
           .read(DriftSqlType.string, data['${effectivePrefix}type'])!,
+      color: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}color']),
     );
   }
 
@@ -5546,6 +5558,7 @@ class Note extends DataClass implements Insertable<Note> {
   final DateTime createdAt;
   final DateTime updatedAt;
   final String type;
+  final String? color;
   const Note(
       {required this.id,
       required this.bookId,
@@ -5557,7 +5570,8 @@ class Note extends DataClass implements Insertable<Note> {
       this.positionEnd,
       required this.createdAt,
       required this.updatedAt,
-      required this.type});
+      required this.type,
+      this.color});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -5584,6 +5598,9 @@ class Note extends DataClass implements Insertable<Note> {
     map['created_at'] = Variable<DateTime>(createdAt);
     map['updated_at'] = Variable<DateTime>(updatedAt);
     map['type'] = Variable<String>(type);
+    if (!nullToAbsent || color != null) {
+      map['color'] = Variable<String>(color);
+    }
     return map;
   }
 
@@ -5612,6 +5629,8 @@ class Note extends DataClass implements Insertable<Note> {
       createdAt: Value(createdAt),
       updatedAt: Value(updatedAt),
       type: Value(type),
+      color:
+          color == null && nullToAbsent ? const Value.absent() : Value(color),
     );
   }
 
@@ -5630,6 +5649,7 @@ class Note extends DataClass implements Insertable<Note> {
       createdAt: serializer.fromJson<DateTime>(json['createdAt']),
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
       type: serializer.fromJson<String>(json['type']),
+      color: serializer.fromJson<String?>(json['color']),
     );
   }
   @override
@@ -5647,6 +5667,7 @@ class Note extends DataClass implements Insertable<Note> {
       'createdAt': serializer.toJson<DateTime>(createdAt),
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
       'type': serializer.toJson<String>(type),
+      'color': serializer.toJson<String?>(color),
     };
   }
 
@@ -5661,7 +5682,8 @@ class Note extends DataClass implements Insertable<Note> {
           Value<int?> positionEnd = const Value.absent(),
           DateTime? createdAt,
           DateTime? updatedAt,
-          String? type}) =>
+          String? type,
+          Value<String?> color = const Value.absent()}) =>
       Note(
         id: id ?? this.id,
         bookId: bookId ?? this.bookId,
@@ -5676,6 +5698,7 @@ class Note extends DataClass implements Insertable<Note> {
         createdAt: createdAt ?? this.createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
         type: type ?? this.type,
+        color: color.present ? color.value : this.color,
       );
   Note copyWithCompanion(NotesCompanion data) {
     return Note(
@@ -5696,6 +5719,7 @@ class Note extends DataClass implements Insertable<Note> {
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
       type: data.type.present ? data.type.value : this.type,
+      color: data.color.present ? data.color.value : this.color,
     );
   }
 
@@ -5712,14 +5736,26 @@ class Note extends DataClass implements Insertable<Note> {
           ..write('positionEnd: $positionEnd, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
-          ..write('type: $type')
+          ..write('type: $type, ')
+          ..write('color: $color')
           ..write(')'))
         .toString();
   }
 
   @override
-  int get hashCode => Object.hash(id, bookId, chapterId, selectedText, content,
-      pageNumber, positionStart, positionEnd, createdAt, updatedAt, type);
+  int get hashCode => Object.hash(
+      id,
+      bookId,
+      chapterId,
+      selectedText,
+      content,
+      pageNumber,
+      positionStart,
+      positionEnd,
+      createdAt,
+      updatedAt,
+      type,
+      color);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -5734,7 +5770,8 @@ class Note extends DataClass implements Insertable<Note> {
           other.positionEnd == this.positionEnd &&
           other.createdAt == this.createdAt &&
           other.updatedAt == this.updatedAt &&
-          other.type == this.type);
+          other.type == this.type &&
+          other.color == this.color);
 }
 
 class NotesCompanion extends UpdateCompanion<Note> {
@@ -5749,6 +5786,7 @@ class NotesCompanion extends UpdateCompanion<Note> {
   final Value<DateTime> createdAt;
   final Value<DateTime> updatedAt;
   final Value<String> type;
+  final Value<String?> color;
   const NotesCompanion({
     this.id = const Value.absent(),
     this.bookId = const Value.absent(),
@@ -5761,6 +5799,7 @@ class NotesCompanion extends UpdateCompanion<Note> {
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.type = const Value.absent(),
+    this.color = const Value.absent(),
   });
   NotesCompanion.insert({
     this.id = const Value.absent(),
@@ -5774,6 +5813,7 @@ class NotesCompanion extends UpdateCompanion<Note> {
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.type = const Value.absent(),
+    this.color = const Value.absent(),
   }) : bookId = Value(bookId);
   static Insertable<Note> custom({
     Expression<int>? id,
@@ -5787,6 +5827,7 @@ class NotesCompanion extends UpdateCompanion<Note> {
     Expression<DateTime>? createdAt,
     Expression<DateTime>? updatedAt,
     Expression<String>? type,
+    Expression<String>? color,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -5800,6 +5841,7 @@ class NotesCompanion extends UpdateCompanion<Note> {
       if (createdAt != null) 'created_at': createdAt,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (type != null) 'type': type,
+      if (color != null) 'color': color,
     });
   }
 
@@ -5814,7 +5856,8 @@ class NotesCompanion extends UpdateCompanion<Note> {
       Value<int?>? positionEnd,
       Value<DateTime>? createdAt,
       Value<DateTime>? updatedAt,
-      Value<String>? type}) {
+      Value<String>? type,
+      Value<String?>? color}) {
     return NotesCompanion(
       id: id ?? this.id,
       bookId: bookId ?? this.bookId,
@@ -5827,6 +5870,7 @@ class NotesCompanion extends UpdateCompanion<Note> {
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       type: type ?? this.type,
+      color: color ?? this.color,
     );
   }
 
@@ -5866,6 +5910,9 @@ class NotesCompanion extends UpdateCompanion<Note> {
     if (type.present) {
       map['type'] = Variable<String>(type.value);
     }
+    if (color.present) {
+      map['color'] = Variable<String>(color.value);
+    }
     return map;
   }
 
@@ -5882,7 +5929,8 @@ class NotesCompanion extends UpdateCompanion<Note> {
           ..write('positionEnd: $positionEnd, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
-          ..write('type: $type')
+          ..write('type: $type, ')
+          ..write('color: $color')
           ..write(')'))
         .toString();
   }
@@ -13688,6 +13736,7 @@ typedef $$NotesTableCreateCompanionBuilder = NotesCompanion Function({
   Value<DateTime> createdAt,
   Value<DateTime> updatedAt,
   Value<String> type,
+  Value<String?> color,
 });
 typedef $$NotesTableUpdateCompanionBuilder = NotesCompanion Function({
   Value<int> id,
@@ -13701,6 +13750,7 @@ typedef $$NotesTableUpdateCompanionBuilder = NotesCompanion Function({
   Value<DateTime> createdAt,
   Value<DateTime> updatedAt,
   Value<String> type,
+  Value<String?> color,
 });
 
 final class $$NotesTableReferences
@@ -13812,6 +13862,9 @@ class $$NotesTableFilterComposer extends Composer<_$AppDatabase, $NotesTable> {
 
   ColumnFilters<String> get type => $composableBuilder(
       column: $table.type, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get color => $composableBuilder(
+      column: $table.color, builder: (column) => ColumnFilters(column));
 
   $$BooksTableFilterComposer get bookId {
     final $$BooksTableFilterComposer composer = $composerBuilder(
@@ -13955,6 +14008,9 @@ class $$NotesTableOrderingComposer
   ColumnOrderings<String> get type => $composableBuilder(
       column: $table.type, builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get color => $composableBuilder(
+      column: $table.color, builder: (column) => ColumnOrderings(column));
+
   $$BooksTableOrderingComposer get bookId {
     final $$BooksTableOrderingComposer composer = $composerBuilder(
         composer: this,
@@ -14031,6 +14087,9 @@ class $$NotesTableAnnotationComposer
 
   GeneratedColumn<String> get type =>
       $composableBuilder(column: $table.type, builder: (column) => column);
+
+  GeneratedColumn<String> get color =>
+      $composableBuilder(column: $table.color, builder: (column) => column);
 
   $$BooksTableAnnotationComposer get bookId {
     final $$BooksTableAnnotationComposer composer = $composerBuilder(
@@ -14175,6 +14234,7 @@ class $$NotesTableTableManager extends RootTableManager<
             Value<DateTime> createdAt = const Value.absent(),
             Value<DateTime> updatedAt = const Value.absent(),
             Value<String> type = const Value.absent(),
+            Value<String?> color = const Value.absent(),
           }) =>
               NotesCompanion(
             id: id,
@@ -14188,6 +14248,7 @@ class $$NotesTableTableManager extends RootTableManager<
             createdAt: createdAt,
             updatedAt: updatedAt,
             type: type,
+            color: color,
           ),
           createCompanionCallback: ({
             Value<int> id = const Value.absent(),
@@ -14201,6 +14262,7 @@ class $$NotesTableTableManager extends RootTableManager<
             Value<DateTime> createdAt = const Value.absent(),
             Value<DateTime> updatedAt = const Value.absent(),
             Value<String> type = const Value.absent(),
+            Value<String?> color = const Value.absent(),
           }) =>
               NotesCompanion.insert(
             id: id,
@@ -14214,6 +14276,7 @@ class $$NotesTableTableManager extends RootTableManager<
             createdAt: createdAt,
             updatedAt: updatedAt,
             type: type,
+            color: color,
           ),
           withReferenceMapper: (p0) => p0
               .map((e) =>

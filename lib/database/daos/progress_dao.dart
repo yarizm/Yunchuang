@@ -188,4 +188,51 @@ class ProgressDao extends DatabaseAccessor<AppDatabase>
         row.read(readingSessions.date)!: row.read(total) ?? 0,
     };
   }
+
+  /// 读取单本书按自然日汇总的阅读时长（用于跨端轻量同步）。
+  Future<Map<String, int>> sessionsForBook(int bookId) async {
+    final rows = await (select(readingSessions)
+          ..where((s) => s.bookId.equals(bookId)))
+        .get();
+    final result = <String, int>{};
+    for (final row in rows) {
+      if (row.seconds <= 0) continue;
+      final existing = result[row.date] ?? 0;
+      if (row.seconds > existing) {
+        result[row.date] = row.seconds;
+      }
+    }
+    return result;
+  }
+
+  /// 将单本书某自然日的阅读时长与远端取最大值（幂等合并），实际提升时返回 true。
+  Future<bool> mergeSessionSecondsMax({
+    required int bookId,
+    required String date,
+    required int seconds,
+  }) async {
+    if (seconds <= 0) return false;
+    return transaction(() async {
+      final existing = await (select(readingSessions)
+            ..where((s) => s.bookId.equals(bookId) & s.date.equals(date))
+            ..limit(1))
+          .getSingleOrNull();
+      if (existing == null) {
+        await into(readingSessions).insert(
+          ReadingSessionsCompanion.insert(
+            bookId: Value(bookId),
+            date: date,
+            seconds: Value(seconds),
+          ),
+        );
+        return true;
+      }
+      if (seconds > existing.seconds) {
+        await (update(readingSessions)..where((s) => s.id.equals(existing.id)))
+            .write(ReadingSessionsCompanion(seconds: Value(seconds)));
+        return true;
+      }
+      return false;
+    });
+  }
 }

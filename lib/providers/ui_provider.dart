@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/reading_background.dart';
 import '../services/background_image_service.dart';
+import '../services/custom_font_service.dart';
 import 'preferences_provider.dart';
 
 /// 应用文档目录。在 `main()` 里覆盖——`getApplicationDocumentsDirectory()` 是
@@ -14,6 +15,21 @@ final appDocumentsDirectoryProvider = Provider<Directory>((ref) {
 
 final backgroundImageServiceProvider = Provider<BackgroundImageService>((ref) {
   return BackgroundImageService(ref.watch(appDocumentsDirectoryProvider));
+});
+
+final customFontServiceProvider = Provider<CustomFontService?>((ref) {
+  try {
+    return CustomFontService(ref.watch(appDocumentsDirectoryProvider));
+  } on UnimplementedError {
+    return null;
+  }
+});
+
+final installedCustomFontsProvider =
+    FutureProvider<List<CustomFontEntry>>((ref) async {
+  final service = ref.watch(customFontServiceProvider);
+  if (service == null) return const [];
+  return service.loadAllInstalledFonts();
 });
 
 /// 自定义背景图的绝对路径。偏好里只存文件名，这里补上目录并确认文件还在。

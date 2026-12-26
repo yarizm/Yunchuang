@@ -7,18 +7,56 @@ import '../../models/tts_highlight.dart';
 /// 正文上叠的一层底色，字符坐标是整章正文的。
 typedef TextHighlightLayer = ({int start, int end, Color color});
 
+/// 正文划线/批注的配色方案。数据库中 `notes.color` 为空时默认视为 [yellow]。
+enum HighlightColor {
+  yellow('yellow', '暖黄', Color(0xFFF6C445), Color(0xFFC98A00)),
+  green('green', '青竹', Color(0xFF5FB878), Color(0xFF2D8648)),
+  blue('blue', '霁蓝', Color(0xFF5B9BD5), Color(0xFF2B6CB0)),
+  pink('pink', '胭粉', Color(0xFFE57399), Color(0xFFB83B68));
+
+  final String storageValue;
+  final String label;
+  final Color swatch;
+  final Color lightUnderline;
+
+  const HighlightColor(
+    this.storageValue,
+    this.label,
+    this.swatch,
+    this.lightUnderline,
+  );
+
+  Color backgroundFor(Brightness brightness, {required bool hasNote}) {
+    final isDark = brightness == Brightness.dark;
+    final alpha = isDark ? (hasNote ? 0.30 : 0.24) : (hasNote ? 0.40 : 0.32);
+    return swatch.withValues(alpha: alpha);
+  }
+
+  Color underlineFor(Brightness brightness) =>
+      brightness == Brightness.dark ? swatch : lightUnderline;
+
+  static HighlightColor fromStorage(String? value) {
+    for (final item in values) {
+      if (item.storageValue == value) return item;
+    }
+    return HighlightColor.yellow;
+  }
+}
+
 /// 章节内持久化的用户划线或笔记，字符坐标与章节可读纯文本一致。
 class ReaderAnnotation {
   final int noteId;
   final int start;
   final int end;
   final bool hasNote;
+  final HighlightColor color;
 
   const ReaderAnnotation({
     required this.noteId,
     required this.start,
     required this.end,
     this.hasNote = false,
+    this.color = HighlightColor.yellow,
   });
 
   @override
@@ -28,10 +66,11 @@ class ReaderAnnotation {
           other.noteId == noteId &&
           other.start == start &&
           other.end == end &&
-          other.hasNote == hasNote;
+          other.hasNote == hasNote &&
+          other.color == color;
 
   @override
-  int get hashCode => Object.hash(noteId, start, end, hasNote);
+  int get hashCode => Object.hash(noteId, start, end, hasNote, color);
 }
 
 typedef ReaderAnnotationStyleLayer = ({
@@ -74,28 +113,25 @@ List<TextHighlightLayer> readerHighlightLayers(
   ];
 }
 
-/// 将章节划线与笔记转成正文样式层：纯划线使用暖色底纹，带批注的笔记额外叠加下划线。
+/// 将章节划线与笔记转成正文样式层：按各自配色渲染底纹，带批注的笔记额外叠加下划线。
 List<ReaderAnnotationStyleLayer> readerAnnotationLayers(
   ColorScheme colors,
   List<ReaderAnnotation> annotations, {
   Map<int, GestureRecognizer> recognizers = const {},
 }) {
   if (annotations.isEmpty) return const [];
-  final isDark = colors.brightness == Brightness.dark;
-  final highlightBg =
-      const Color(0xFFF6C445).withValues(alpha: isDark ? 0.24 : 0.34);
-  final noteBg =
-      const Color(0xFFF6C445).withValues(alpha: isDark ? 0.30 : 0.40);
-  final underlineColor =
-      isDark ? const Color(0xFFF6C445) : const Color(0xFFC98A00);
   return [
     for (final item in annotations)
       if (item.start < item.end)
         (
           start: item.start,
           end: item.end,
-          backgroundColor: item.hasNote ? noteBg : highlightBg,
-          underlineColor: item.hasNote ? underlineColor : null,
+          backgroundColor: item.color.backgroundFor(
+            colors.brightness,
+            hasNote: item.hasNote,
+          ),
+          underlineColor:
+              item.hasNote ? item.color.underlineFor(colors.brightness) : null,
           recognizer: recognizers[item.noteId],
         ),
   ];
@@ -129,6 +165,7 @@ List<ReaderAnnotation> resolveChapterAnnotations(
         start: range.$1,
         end: range.$2,
         hasNote: hasCommentary || note.type != 'highlight',
+        color: HighlightColor.fromStorage(note.color),
       ),
     );
   }

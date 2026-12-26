@@ -64,6 +64,8 @@ class ReaderSearchSheet extends StatefulWidget {
     if (stripHtml) {
       text = text
           .replaceAll(RegExp(r'<[^>]*>'), ' ')
+          .replaceFirst(RegExp(r'^[^<>]*>'), ' ')
+          .replaceFirst(RegExp(r'<[^<>]*$'), ' ')
           .replaceAll('&nbsp;', ' ')
           .replaceAll('&lt;', '<')
           .replaceAll('&gt;', '>')

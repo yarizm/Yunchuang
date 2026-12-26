@@ -5,6 +5,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../../providers/database_provider.dart';
 import '../../providers/note_provider.dart';
+import '../../providers/reading_stats_provider.dart';
 import '../../services/auto_backup_service.dart';
 import '../../providers/webdav_provider.dart';
 import '../../services/backup_service.dart';
@@ -75,6 +76,33 @@ class _WebDavPageState extends ConsumerState<WebDavPage> {
         password: _passwordController.text,
         remoteDir: _dirController.text,
       );
+
+  Widget _buildAutoSyncTile() {
+    final service = ref.watch(autoReadingStateSyncServiceProvider);
+    final enabled = service.enabled;
+    final lastSync = service.lastSyncAt;
+
+    return SwitchListTile(
+      key: const Key('webdav-auto-sync-state'),
+      secondary: const Icon(Icons.sync_lock_outlined),
+      title: const Text('自动同步阅读进度与笔记'),
+      subtitle: Text(
+        !enabled
+            ? '关闭。开启后会在启动应用与退出阅读页时静默同步'
+            : lastSync == null
+                ? '已开启；尚未自动同步过'
+                : '已开启；上次 ${_formatTime(lastSync)}',
+      ),
+      value: enabled,
+      onChanged: _busy
+          ? null
+          : (value) async {
+              await service.setEnabled(value);
+              if (!mounted) return;
+              setState(() {});
+            },
+    );
+  }
 
   Widget _buildAutoBackupTile() {
     final service = ref.watch(autoBackupServiceProvider);
@@ -155,6 +183,9 @@ class _WebDavPageState extends ConsumerState<WebDavPage> {
             await ref.read(readingStateSyncServiceProvider).sync(config);
         ref.invalidate(allNotesProvider);
         ref.invalidate(notesForBookProvider);
+        ref.invalidate(allReadingProgressProvider);
+        ref.invalidate(readingStatsProvider);
+        ref.invalidate(readingHeatmapProvider);
         _report(result.summary);
       });
 
@@ -347,10 +378,11 @@ class _WebDavPageState extends ConsumerState<WebDavPage> {
                     key: const Key('webdav-sync-state'),
                     leading: const Icon(Icons.sync_rounded),
                     title: const Text('同步阅读进度与笔记'),
-                    subtitle: const Text('按书籍校验和合并双端进度、书签与划线（不传书籍原文件）'),
+                    subtitle: const Text('按书籍校验和双向合并进度、阅读时长、书签、划线与删除记录'),
                     enabled: !_busy,
                     onTap: _busy ? null : _syncReadingState,
                   ),
+                  _buildAutoSyncTile(),
                   const Divider(height: 1),
                   ListTile(
                     key: const Key('webdav-upload'),

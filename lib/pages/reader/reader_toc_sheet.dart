@@ -8,6 +8,7 @@ import '../../database/daos/note_dao.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/glass_container.dart';
 import 'reader_controller.dart';
+import 'reader_highlights.dart';
 
 class ReaderTocSheet {
   static void show(
@@ -909,6 +910,7 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
         final quote = note.selectedText?.trim() ?? '';
         final commentary = note.content?.trim() ?? '';
         final isHighlightOnly = note.type == 'highlight' && commentary.isEmpty;
+        final highlightColor = HighlightColor.fromStorage(note.color);
         final dateLabel = note.createdAt.toIso8601String().substring(0, 10);
 
         return Material(
@@ -944,7 +946,7 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
                         ),
                         decoration: BoxDecoration(
                           color: isHighlightOnly
-                              ? const Color(0xFFF6C445).withValues(alpha: 0.28)
+                              ? highlightColor.swatch.withValues(alpha: 0.28)
                               : theme.colorScheme.primaryContainer,
                           borderRadius: BorderRadius.circular(8),
                         ),
@@ -993,9 +995,7 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
                         border: Border(
                           left: BorderSide(
                             width: 3,
-                            color: isHighlightOnly
-                                ? const Color(0xFFE0A800)
-                                : theme.colorScheme.primary,
+                            color: highlightColor.swatch,
                           ),
                         ),
                       ),

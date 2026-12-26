@@ -17,6 +17,7 @@ class Notes extends Table {
   DateTimeColumn get createdAt => dateTime().withDefault(currentDateAndTime)();
   DateTimeColumn get updatedAt => dateTime().withDefault(currentDateAndTime)();
 
-  TextColumn get type =>
-      text().withDefault(const Constant('note'))(); // note / bookmark / highlight
+  TextColumn get type => text()
+      .withDefault(const Constant('note'))(); // note / bookmark / highlight
+  TextColumn get color => text().nullable()();
 }

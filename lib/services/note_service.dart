@@ -3,6 +3,7 @@ import 'package:drift/drift.dart';
 import '../database/app_database.dart';
 import '../database/daos/note_dao.dart';
 import '../parsers/csv_importer.dart';
+import 'reading_state_sync_service.dart';
 
 /// 导出用的一条笔记及其上下文。
 ///
@@ -32,8 +33,16 @@ String noteTypeLabel(String type) => switch (type) {
 class NoteService {
   final NoteDao _noteDao;
   final AppDatabase _database;
+  final ReadingStateTombstoneStore? _tombstoneStore;
+  final DateTime Function() _now;
 
-  NoteService(this._noteDao, this._database);
+  NoteService(
+    this._noteDao,
+    this._database, {
+    ReadingStateTombstoneStore? tombstoneStore,
+    DateTime Function()? now,
+  })  : _tombstoneStore = tombstoneStore,
+        _now = now ?? DateTime.now;
 
   Future<List<Note>> getNotesForBook(int bookId) =>
       _noteDao.getNotesForBook(bookId);
@@ -51,7 +60,36 @@ class NoteService {
     int? pageNumber,
     int? positionStart,
     int? positionEnd,
+    String? color,
   }) async {
+    final createdAt = _now();
+    var updatedAt = createdAt;
+    final store = _tombstoneStore;
+    if (store != null) {
+      final previousDeletedAt = await _clearDeletionTombstone(
+        store,
+        bookId: bookId,
+        chapterId: chapterId,
+        type: type,
+        selectedText: selectedText,
+        positionStart: positionStart,
+        positionEnd: positionEnd,
+        createdAt: createdAt,
+      );
+      if (previousDeletedAt != null) {
+        final utcSec = DateTime.utc(
+          updatedAt.toUtc().year,
+          updatedAt.toUtc().month,
+          updatedAt.toUtc().day,
+          updatedAt.toUtc().hour,
+          updatedAt.toUtc().minute,
+          updatedAt.toUtc().second,
+        );
+        if (!utcSec.isAfter(previousDeletedAt)) {
+          updatedAt = previousDeletedAt.add(const Duration(seconds: 1));
+        }
+      }
+    }
     return _noteDao.insertNote(NotesCompanion(
       bookId: Value(bookId),
       chapterId: Value(chapterId),
@@ -61,13 +99,31 @@ class NoteService {
       pageNumber: Value(pageNumber),
       positionStart: Value(positionStart),
       positionEnd: Value(positionEnd),
+      color: Value(color),
+      createdAt: Value(createdAt),
+      updatedAt: Value(updatedAt),
     ));
+  }
+
+  /// 添加书签；走统一 [createNote] 通道，以便在同秒删后重建时清除旧墓碑。
+  Future<int> addBookmark({
+    required int bookId,
+    required int? chapterId,
+    required double position,
+  }) {
+    return createNote(
+      bookId: bookId,
+      chapterId: chapterId,
+      type: 'bookmark',
+      positionStart: (position * 10000).round(),
+    );
   }
 
   Future<void> updateNote({
     required int noteId,
     String? content,
     String? type,
+    String? color,
   }) async {
     final existing = await _noteDao.getNoteById(noteId);
     if (existing == null) return;
@@ -88,11 +144,98 @@ class NoteService {
       positionStart: Value(existing.positionStart),
       positionEnd: Value(existing.positionEnd),
       createdAt: Value(existing.createdAt),
-      updatedAt: Value(DateTime.now()),
+      updatedAt: Value(_now()),
+      color: Value(color ?? existing.color),
     ));
   }
 
-  Future<void> deleteNote(int noteId) => _noteDao.deleteNote(noteId);
+  Future<void> deleteNote(int noteId) async {
+    final store = _tombstoneStore;
+    if (store != null) {
+      await _recordDeletionTombstone(store, noteId);
+    }
+    await _noteDao.deleteNote(noteId);
+  }
+
+  Future<DateTime?> _clearDeletionTombstone(
+    ReadingStateTombstoneStore store, {
+    required int bookId,
+    required int? chapterId,
+    required String type,
+    required String? selectedText,
+    required int? positionStart,
+    required int? positionEnd,
+    required DateTime createdAt,
+  }) async {
+    try {
+      final book = await (_database.select(_database.books)
+            ..where((b) => b.id.equals(bookId)))
+          .getSingleOrNull();
+      final hash = book?.fileHash?.trim();
+      if (hash == null || hash.isEmpty) return null;
+      int? chapterSortOrder;
+      if (chapterId != null) {
+        final chapter = await (_database.select(_database.chapters)
+              ..where((c) => c.id.equals(chapterId)))
+            .getSingleOrNull();
+        chapterSortOrder = chapter?.sortOrder;
+      }
+      final key = ReadingStateSyncService.noteSyncKey(
+        type: type,
+        chapterSortOrder: chapterSortOrder,
+        positionStart: positionStart,
+        positionEnd: positionEnd,
+        selectedText: selectedText,
+        createdAt: createdAt,
+      );
+      return await store.removeDeletion(
+        bookHash: hash,
+        noteKey: key,
+        now: createdAt,
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  Future<void> _recordDeletionTombstone(
+    ReadingStateTombstoneStore store,
+    int noteId,
+  ) async {
+    try {
+      final note = await _noteDao.getNoteById(noteId);
+      if (note == null) return;
+      final book = await (_database.select(_database.books)
+            ..where((b) => b.id.equals(note.bookId)))
+          .getSingleOrNull();
+      final hash = book?.fileHash?.trim();
+      if (hash == null || hash.isEmpty) return;
+      int? chapterSortOrder;
+      if (note.chapterId != null) {
+        final chapter = await (_database.select(_database.chapters)
+              ..where((c) => c.id.equals(note.chapterId!)))
+            .getSingleOrNull();
+        chapterSortOrder = chapter?.sortOrder;
+      }
+      final key = ReadingStateSyncService.noteSyncKey(
+        type: note.type,
+        chapterSortOrder: chapterSortOrder,
+        positionStart: note.positionStart,
+        positionEnd: note.positionEnd,
+        selectedText: note.selectedText,
+        createdAt: note.createdAt,
+      );
+      final stamp = _now();
+      await store.recordDeletion(
+        bookHash: hash,
+        noteKey: key,
+        deletedAt: stamp,
+        now: stamp,
+      );
+    } catch (_) {
+      // 墓碑记录失败不阻塞本机删除操作。
+    }
+  }
 
   // Tags
   Future<List<Tag>> getAllTags() => _noteDao.getAllTags();

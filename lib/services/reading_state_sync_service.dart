@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:crypto/crypto.dart';
 import 'package:drift/drift.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../database/app_database.dart';
 import '../database/daos/book_dao.dart';
@@ -19,6 +20,151 @@ DateTime _truncateToUtcSeconds(DateTime value) {
   );
 }
 
+/// 本地笔记/划线/书签删除墓碑（Tombstone）存储。
+///
+/// 跨端同步时用墓碑区分「从未存在」与「已被另一端删除」，避免删掉的笔记在
+/// 下次同步时被远端重新复活；超过 [retention] 的陈旧墓碑会自动清理。
+class ReadingStateTombstoneStore {
+  static const storageKey = 'readingStateDeletedTombstones';
+  static const retention = Duration(days: 90);
+
+  final SharedPreferences? _preferences;
+  final Map<String, Map<String, DateTime>> _memory;
+
+  ReadingStateTombstoneStore(SharedPreferences preferences)
+      : _preferences = preferences,
+        _memory = _decodeAll(preferences.getString(storageKey));
+
+  ReadingStateTombstoneStore.memory()
+      : _preferences = null,
+        _memory = <String, Map<String, DateTime>>{};
+
+  Map<String, DateTime> tombstonesForBook(
+    String bookHash, {
+    DateTime? now,
+  }) {
+    final normalizedHash = bookHash.trim();
+    if (normalizedHash.isEmpty) return const {};
+    final entries = _memory[normalizedHash];
+    if (entries == null || entries.isEmpty) return const {};
+    final cutoff = _truncateToUtcSeconds((now ?? DateTime.now()).toUtc())
+        .subtract(retention);
+    return {
+      for (final entry in entries.entries)
+        if (!entry.value.isBefore(cutoff)) entry.key: entry.value,
+    };
+  }
+
+  Future<void> recordDeletion({
+    required String bookHash,
+    required String noteKey,
+    DateTime? deletedAt,
+    DateTime? now,
+  }) async {
+    final normalizedHash = bookHash.trim();
+    final normalizedKey = noteKey.trim();
+    if (normalizedHash.isEmpty || normalizedKey.isEmpty) return;
+    final stamp = _truncateToUtcSeconds((deletedAt ?? DateTime.now()).toUtc());
+    final current = Map<String, DateTime>.from(
+      tombstonesForBook(normalizedHash, now: now ?? stamp),
+    );
+    final existing = current[normalizedKey];
+    if (existing == null || stamp.isAfter(existing)) {
+      current[normalizedKey] = stamp;
+    }
+    await saveBookTombstones(normalizedHash, current, now: now ?? stamp);
+  }
+
+  /// 清除指定书目下某条记录的本地删除墓碑，并返回原有墓碑时间戳（若存在）。
+  ///
+  /// 用于用户删除书签或划线后在同秒内重新创建同键记录，避免下次同步被旧墓碑误删。
+  Future<DateTime?> removeDeletion({
+    required String bookHash,
+    required String noteKey,
+    DateTime? now,
+  }) async {
+    final normalizedHash = bookHash.trim();
+    final normalizedKey = noteKey.trim();
+    if (normalizedHash.isEmpty || normalizedKey.isEmpty) return null;
+    final current = Map<String, DateTime>.from(
+      tombstonesForBook(normalizedHash, now: now),
+    );
+    final previous = current.remove(normalizedKey);
+    if (previous == null) return null;
+    await saveBookTombstones(normalizedHash, current, now: now);
+    return previous;
+  }
+
+  Future<void> saveBookTombstones(
+    String bookHash,
+    Map<String, DateTime> entries, {
+    DateTime? now,
+  }) async {
+    final normalizedHash = bookHash.trim();
+    if (normalizedHash.isEmpty) return;
+    final cutoff = _truncateToUtcSeconds((now ?? DateTime.now()).toUtc())
+        .subtract(retention);
+    final pruned = <String, DateTime>{
+      for (final entry in entries.entries)
+        if (entry.key.trim().isNotEmpty && !entry.value.isBefore(cutoff))
+          entry.key.trim(): _truncateToUtcSeconds(entry.value),
+    };
+    if (pruned.isEmpty) {
+      _memory.remove(normalizedHash);
+    } else {
+      _memory[normalizedHash] = pruned;
+    }
+    await _persist();
+  }
+
+  Future<void> _persist() async {
+    final prefs = _preferences;
+    if (prefs == null) return;
+    if (_memory.isEmpty) {
+      await prefs.remove(storageKey);
+      return;
+    }
+    final encoded = jsonEncode({
+      for (final bookEntry in _memory.entries)
+        bookEntry.key: {
+          for (final noteEntry in bookEntry.value.entries)
+            noteEntry.key: noteEntry.value.toUtc().toIso8601String(),
+        },
+    });
+    await prefs.setString(storageKey, encoded);
+  }
+
+  static Map<String, Map<String, DateTime>> _decodeAll(String? raw) {
+    if (raw == null || raw.trim().isEmpty) {
+      return <String, Map<String, DateTime>>{};
+    }
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map) return <String, Map<String, DateTime>>{};
+      final result = <String, Map<String, DateTime>>{};
+      for (final bookEntry in decoded.entries) {
+        final hash = bookEntry.key.toString().trim();
+        final value = bookEntry.value;
+        if (hash.isEmpty || value is! Map) continue;
+        final notesMap = <String, DateTime>{};
+        for (final noteEntry in value.entries) {
+          final key = noteEntry.key.toString().trim();
+          final stampRaw = noteEntry.value;
+          final parsed =
+              stampRaw is String ? DateTime.tryParse(stampRaw) : null;
+          if (key.isNotEmpty && parsed != null) {
+            notesMap[key] = _truncateToUtcSeconds(parsed);
+          }
+        }
+        if (notesMap.isNotEmpty) result[hash] = notesMap;
+      }
+      return result;
+    } catch (_) {
+      return <String, Map<String, DateTime>>{};
+    }
+  }
+}
+
 /// 轻量跨端同步结果摘要。
 class ReadingStateSyncResult {
   final int matchedBooks;
@@ -26,6 +172,8 @@ class ReadingStateSyncResult {
   final int progressUpdated;
   final int notesImported;
   final int notesUpdated;
+  final int notesDeleted;
+  final int sessionsUpdated;
 
   const ReadingStateSyncResult({
     required this.matchedBooks,
@@ -33,7 +181,16 @@ class ReadingStateSyncResult {
     required this.progressUpdated,
     required this.notesImported,
     required this.notesUpdated,
+    this.notesDeleted = 0,
+    this.sessionsUpdated = 0,
   });
+
+  bool get hasLocalChanges =>
+      progressUpdated > 0 ||
+      notesImported > 0 ||
+      notesUpdated > 0 ||
+      notesDeleted > 0 ||
+      sessionsUpdated > 0;
 
   String get summary {
     if (matchedBooks == 0) {
@@ -43,6 +200,8 @@ class ReadingStateSyncResult {
       if (progressUpdated > 0) '更新 $progressUpdated 本进度',
       if (notesImported > 0) '导入 $notesImported 条笔记/划线',
       if (notesUpdated > 0) '更新 $notesUpdated 条笔记',
+      if (notesDeleted > 0) '同步删除 $notesDeleted 条记录',
+      if (sessionsUpdated > 0) '合并 $sessionsUpdated 天阅读时长',
     ];
     if (changes.isEmpty) {
       return '同步完成：已对齐 $matchedBooks 本书的状态';
@@ -116,6 +275,7 @@ class SyncedNote {
   final int? pageNumber;
   final int? positionStart;
   final int? positionEnd;
+  final String? color;
   final DateTime createdAt;
   final DateTime updatedAt;
 
@@ -129,6 +289,7 @@ class SyncedNote {
     required this.pageNumber,
     required this.positionStart,
     required this.positionEnd,
+    this.color,
     required this.createdAt,
     required this.updatedAt,
   });
@@ -143,6 +304,7 @@ class SyncedNote {
         if (pageNumber != null) 'pageNumber': pageNumber,
         if (positionStart != null) 'positionStart': positionStart,
         if (positionEnd != null) 'positionEnd': positionEnd,
+        if (color != null && color!.isNotEmpty) 'color': color,
         'createdAt': createdAt.toUtc().toIso8601String(),
         'updatedAt': updatedAt.toUtc().toIso8601String(),
       };
@@ -173,6 +335,8 @@ class SyncedNote {
     final selectedText =
         raw['selectedText'] is String ? raw['selectedText'] as String : null;
     final content = raw['content'] is String ? raw['content'] as String : null;
+    final colorRaw =
+        raw['color'] is String ? (raw['color'] as String).trim() : null;
     final chapterSortOrder = sortRaw is num ? sortRaw.toInt() : null;
     final positionStart = startRaw is num ? startRaw.toInt() : null;
     final positionEnd = endRaw is num ? endRaw.toInt() : null;
@@ -198,6 +362,7 @@ class SyncedNote {
       pageNumber: pageRaw is num ? pageRaw.toInt() : null,
       positionStart: positionStart,
       positionEnd: positionEnd,
+      color: colorRaw != null && colorRaw.isNotEmpty ? colorRaw : null,
       createdAt: createdAt,
       updatedAt: updatedAt,
     );
@@ -205,16 +370,22 @@ class SyncedNote {
 }
 
 class SyncedBookState {
+  static final _isoDatePattern = RegExp(r'^\d{4}-\d{2}-\d{2}$');
+
   final String title;
   final String? readingStatus;
   final SyncedProgress? progress;
   final List<SyncedNote> notes;
+  final Map<String, DateTime> deletedNotes;
+  final Map<String, int> readingSessions;
 
   const SyncedBookState({
     required this.title,
     required this.readingStatus,
     required this.progress,
     required this.notes,
+    this.deletedNotes = const {},
+    this.readingSessions = const {},
   });
 
   Map<String, dynamic> toJson() => {
@@ -222,6 +393,12 @@ class SyncedBookState {
         if (readingStatus != null) 'readingStatus': readingStatus,
         if (progress != null) 'progress': progress!.toJson(),
         'notes': [for (final note in notes) note.toJson()],
+        if (deletedNotes.isNotEmpty)
+          'deletedNotes': {
+            for (final entry in deletedNotes.entries)
+              entry.key: entry.value.toUtc().toIso8601String(),
+          },
+        if (readingSessions.isNotEmpty) 'readingSessions': readingSessions,
       };
 
   static SyncedBookState? fromJson(Object? raw) {
@@ -236,11 +413,36 @@ class SyncedBookState {
         for (final item in rawNotes)
           if (SyncedNote.fromJson(item) case final SyncedNote note) note,
     ];
+    final deletedNotes = <String, DateTime>{};
+    final rawDeleted = raw['deletedNotes'];
+    if (rawDeleted is Map) {
+      for (final entry in rawDeleted.entries) {
+        final key = entry.key.toString().trim();
+        final value = entry.value;
+        final parsed = value is String ? DateTime.tryParse(value) : null;
+        if (key.isNotEmpty && parsed != null) {
+          deletedNotes[key] = _truncateToUtcSeconds(parsed);
+        }
+      }
+    }
+    final readingSessions = <String, int>{};
+    final rawSessions = raw['readingSessions'];
+    if (rawSessions is Map) {
+      for (final entry in rawSessions.entries) {
+        final date = entry.key.toString().trim();
+        final secs = entry.value;
+        if (_isoDatePattern.hasMatch(date) && secs is num && secs > 0) {
+          readingSessions[date] = secs.toInt();
+        }
+      }
+    }
     return SyncedBookState(
       title: title,
       readingStatus: status,
       progress: progress,
       notes: notes,
+      deletedNotes: deletedNotes,
+      readingSessions: readingSessions,
     );
   }
 }
@@ -255,6 +457,7 @@ class ReadingStateSyncService {
   final BookDao _bookDao;
   final ProgressDao _progressDao;
   final NoteDao _noteDao;
+  final ReadingStateTombstoneStore? _tombstoneStore;
   final DateTime Function() _now;
 
   ReadingStateSyncService({
@@ -262,11 +465,13 @@ class ReadingStateSyncService {
     required BookDao bookDao,
     required ProgressDao progressDao,
     required NoteDao noteDao,
+    ReadingStateTombstoneStore? tombstoneStore,
     DateTime Function()? now,
   })  : _webDav = webDav,
         _bookDao = bookDao,
         _progressDao = progressDao,
         _noteDao = noteDao,
+        _tombstoneStore = tombstoneStore,
         _now = now ?? DateTime.now;
 
   /// 为笔记/划线/书签生成跨设备稳定的指纹键。
@@ -310,6 +515,9 @@ class ReadingStateSyncService {
       throw const WebDavException('请先填写服务器地址与用户名');
     }
 
+    final now = _truncateToUtcSeconds(_now().toUtc());
+    final tombstoneCutoff = now.subtract(ReadingStateTombstoneStore.retention);
+
     final remoteText = await _webDav.readTextFile(config, remoteFileName);
     final remoteBooks = _decodeRemoteBooks(remoteText);
     final mergedBooks = Map<String, SyncedBookState>.from(remoteBooks);
@@ -319,6 +527,8 @@ class ReadingStateSyncService {
     var progressUpdated = 0;
     var notesImported = 0;
     var notesUpdated = 0;
+    var notesDeleted = 0;
+    var sessionsUpdated = 0;
 
     for (final book in localBooks) {
       final hash = await _ensureBookHash(book);
@@ -443,7 +653,46 @@ class ReadingStateSyncService {
         }
       }
 
-      // 2. 合并笔记、划线与书签（并集 + 按 updatedAt 取较新版本）。
+      // 2. 合并按自然日阅读时长（reading_sessions）：每日取两端末值 max。
+      final localSessions = await _progressDao.sessionsForBook(book.id);
+      final mergedSessions = Map<String, int>.from(localSessions);
+      for (final entry
+          in (remoteState?.readingSessions ?? const <String, int>{}).entries) {
+        final localSec = localSessions[entry.key] ?? 0;
+        final mergedSec = math.max(localSec, entry.value);
+        if (mergedSec > 0) {
+          mergedSessions[entry.key] = mergedSec;
+        }
+        if (entry.value > localSec) {
+          final changed = await _progressDao.mergeSessionSecondsMax(
+            bookId: book.id,
+            date: entry.key,
+            seconds: entry.value,
+          );
+          if (changed) sessionsUpdated++;
+        }
+      }
+
+      // 3. 合并笔记删除墓碑（LWW-Element-Set：墓碑时间戳 >= 笔记 updatedAt 时视为已删）。
+      final mergedDeleted = <String, DateTime>{};
+      void absorbTombstones(Map<String, DateTime> source) {
+        for (final entry in source.entries) {
+          if (entry.value.isBefore(tombstoneCutoff)) continue;
+          final existing = mergedDeleted[entry.key];
+          if (existing == null || entry.value.isAfter(existing)) {
+            mergedDeleted[entry.key] = entry.value;
+          }
+        }
+      }
+
+      if (_tombstoneStore != null) {
+        absorbTombstones(_tombstoneStore.tombstonesForBook(hash, now: now));
+      }
+      if (remoteState != null) {
+        absorbTombstones(remoteState.deletedNotes);
+      }
+
+      // 4. 合并笔记、划线与书签（结合删除墓碑与 updatedAt LWW 规则）。
       final localNoteRows = await _noteDao.getNotesForBook(book.id);
       final localByKey = <String, ({Note row, SyncedNote synced})>{};
       for (final row in localNoteRows) {
@@ -458,6 +707,18 @@ class ReadingStateSyncService {
           selectedText: row.selectedText,
           createdAt: createdAt,
         );
+
+        final deletedAt = mergedDeleted[key];
+        if (deletedAt != null) {
+          if (!updatedAt.isAfter(deletedAt)) {
+            await _noteDao.deleteNote(row.id);
+            notesDeleted++;
+            continue;
+          }
+          // 本机笔记在删除之后重新创建/编辑过，活跃版本胜出并清除旧墓碑。
+          mergedDeleted.remove(key);
+        }
+
         final synced = SyncedNote(
           key: key,
           type: row.type,
@@ -468,6 +729,7 @@ class ReadingStateSyncService {
           pageNumber: row.pageNumber,
           positionStart: row.positionStart,
           positionEnd: row.positionEnd,
+          color: row.color,
           createdAt: createdAt,
           updatedAt: updatedAt,
         );
@@ -492,6 +754,14 @@ class ReadingStateSyncService {
       }
 
       for (final remoteNote in remoteNotesByKey.values) {
+        final deletedAt = mergedDeleted[remoteNote.key];
+        if (deletedAt != null) {
+          if (!remoteNote.updatedAt.isAfter(deletedAt)) {
+            continue;
+          }
+          mergedDeleted.remove(remoteNote.key);
+        }
+
         final localEntry = localByKey[remoteNote.key];
         if (localEntry == null) {
           final targetChapter = resolveLocalChapter(
@@ -508,6 +778,7 @@ class ReadingStateSyncService {
               pageNumber: Value(remoteNote.pageNumber),
               positionStart: Value(remoteNote.positionStart),
               positionEnd: Value(remoteNote.positionEnd),
+              color: Value(remoteNote.color),
               createdAt: Value(remoteNote.createdAt),
               updatedAt: Value(remoteNote.updatedAt),
             ),
@@ -517,7 +788,8 @@ class ReadingStateSyncService {
         } else if (remoteNote.updatedAt.isAfter(localEntry.synced.updatedAt)) {
           final row = localEntry.row;
           if (row.content != remoteNote.content ||
-              row.type != remoteNote.type) {
+              row.type != remoteNote.type ||
+              row.color != remoteNote.color) {
             await _noteDao.updateNote(
               NotesCompanion(
                 id: Value(row.id),
@@ -529,6 +801,7 @@ class ReadingStateSyncService {
                 pageNumber: Value(row.pageNumber),
                 positionStart: Value(row.positionStart),
                 positionEnd: Value(row.positionEnd),
+                color: Value(remoteNote.color),
                 createdAt: Value(row.createdAt),
                 updatedAt: Value(remoteNote.updatedAt),
               ),
@@ -539,6 +812,14 @@ class ReadingStateSyncService {
         }
       }
 
+      if (_tombstoneStore != null) {
+        await _tombstoneStore.saveBookTombstones(
+          hash,
+          mergedDeleted,
+          now: now,
+        );
+      }
+
       final sortedMergedNotes = mergedNotesByKey.values.toList()
         ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
@@ -547,12 +828,14 @@ class ReadingStateSyncService {
         readingStatus: book.readingStatus ?? remoteState?.readingStatus,
         progress: mergedProgress,
         notes: sortedMergedNotes,
+        deletedNotes: mergedDeleted,
+        readingSessions: mergedSessions,
       );
     }
 
     final payload = const JsonEncoder.withIndent('  ').convert({
       'version': formatVersion,
-      'updatedAt': _now().toUtc().toIso8601String(),
+      'updatedAt': now.toIso8601String(),
       'books': {
         for (final entry in mergedBooks.entries)
           entry.key: entry.value.toJson(),
@@ -566,6 +849,8 @@ class ReadingStateSyncService {
       progressUpdated: progressUpdated,
       notesImported: notesImported,
       notesUpdated: notesUpdated,
+      notesDeleted: notesDeleted,
+      sessionsUpdated: sessionsUpdated,
     );
   }
 
@@ -611,5 +896,65 @@ class ReadingStateSyncService {
       if (state != null) result[hash] = state;
     }
     return result;
+  }
+}
+
+/// 轻量阅读状态静默自动同步协调器（启动应用 / 退出阅读页时触发）。
+///
+/// 偏好键不带 `webdav` 前缀，属于普通阅读偏好而非凭据。
+/// 并发调用自动合并为单次在途同步，网络失败静默吞掉，绝不打断阅读流程。
+class AutoReadingStateSyncService {
+  static const enabledKey = 'autoReadingStateSync';
+  static const lastSyncKey = 'autoReadingStateLastSyncAt';
+
+  final SharedPreferences _preferences;
+  final ReadingStateSyncService _syncService;
+  final DateTime Function() _now;
+  Future<ReadingStateSyncResult?>? _inFlight;
+
+  AutoReadingStateSyncService({
+    required SharedPreferences preferences,
+    required ReadingStateSyncService syncService,
+    DateTime Function()? now,
+  })  : _preferences = preferences,
+        _syncService = syncService,
+        _now = now ?? DateTime.now;
+
+  bool get enabled => _preferences.getBool(enabledKey) ?? false;
+
+  DateTime? get lastSyncAt {
+    final raw = _preferences.getString(lastSyncKey);
+    if (raw == null) return null;
+    return DateTime.tryParse(raw)?.toLocal();
+  }
+
+  Future<void> setEnabled(bool value) =>
+      _preferences.setBool(enabledKey, value);
+
+  Future<ReadingStateSyncResult?> syncIfEnabled(WebDavConfig config) {
+    if (!enabled || !config.isComplete) {
+      return Future.value(null);
+    }
+    final existing = _inFlight;
+    if (existing != null) return existing;
+
+    final task = _runSilent(config);
+    _inFlight = task;
+    return task.whenComplete(() {
+      if (identical(_inFlight, task)) _inFlight = null;
+    });
+  }
+
+  Future<ReadingStateSyncResult?> _runSilent(WebDavConfig config) async {
+    try {
+      final result = await _syncService.sync(config);
+      await _preferences.setString(
+        lastSyncKey,
+        _now().toUtc().toIso8601String(),
+      );
+      return result;
+    } catch (_) {
+      return null;
+    }
   }
 }

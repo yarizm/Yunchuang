@@ -305,6 +305,32 @@ void main() {
       expect(selected!.chapterId, 20);
       expect(selected!.query, '关键');
     });
+
+    test(
+        'ReaderSearchSheet.cleanSnippet strips truncated HTML fragments while preserving decoded entities',
+        () {
+      expect(
+        ReaderSearchSheet.cleanSnippet(
+          '…lass="body">»关键«词 &gt; 测试<span class="fn',
+          stripHtml: true,
+        ),
+        '关键词 > 测试',
+      );
+      expect(
+        ReaderSearchSheet.cleanSnippet(
+          '<p>a &lt; b &amp; &quot;c&quot;</p>',
+          stripHtml: true,
+        ),
+        'a < b & "c"',
+      );
+      expect(
+        ReaderSearchSheet.cleanSnippet(
+          'plain > text < here',
+          stripHtml: false,
+        ),
+        'plain > text < here',
+      );
+    });
   });
 
   group('ReaderTocSheet enhancements', () {
