@@ -10,6 +10,7 @@ import 'dictionary_page.dart';
 import 'import_notes.dart';
 import 'appearance_page.dart';
 import 'reading_preferences.dart';
+import 'silverbullet_source_page.dart';
 import 'translation_settings_page.dart';
 import 'vocabulary_page.dart';
 import '../../theme/glass_page_route.dart';
@@ -132,6 +133,19 @@ class SettingsPage extends ConsumerWidget {
                       context,
                       GlassPageRoute(
                           builder: (_) => const ReadingPreferencesPage()),
+                    ),
+                  ),
+                  const Divider(height: 1, indent: 56),
+                  ListTile(
+                    leading: const Icon(Icons.cloud_download_outlined),
+                    title: const Text('在线书源'),
+                    subtitle: const Text('连接 SilverBullet 站点并自动拉取章节'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.push(
+                      context,
+                      GlassPageRoute(
+                        builder: (_) => const SilverBulletSourcePage(),
+                      ),
                     ),
                   ),
                   const Divider(height: 1, indent: 56),

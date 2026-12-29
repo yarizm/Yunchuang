@@ -110,6 +110,30 @@ void main() {
       expect(latin1.decode(bytes).contains(secret), isFalse);
     });
 
+    test('SilverBullet 在线书源配置与令牌整组不进备份', () async {
+      const secret = 'sb-secret-token-9256837';
+      final prefs = await prefsWith({
+        'theme': 'dark',
+        'silverBulletBaseUrl': 'https://notes.example.com',
+        'silverBulletToken': secret,
+        'silverBulletAutoSync': true,
+      });
+
+      final zipPath = await serviceWith(prefs).exportBackup();
+      final stored = preferencesInZip(zipPath);
+
+      expect(stored['theme'], 'dark');
+      for (final key in stored.keys) {
+        expect(
+          key.startsWith('silverBullet'),
+          isFalse,
+          reason: '$key 不该进备份',
+        );
+      }
+      final bytes = File(zipPath).readAsBytesSync();
+      expect(latin1.decode(bytes).contains(secret), isFalse);
+    });
+
     // 查整个文件的字节，不只查解析结果——分享出去的是这个 ZIP 本身。
     test('备份文件的字节里找不到 WebDAV 密码', () async {
       const secret = 'sup3rs3cr3t-webdav-pw';

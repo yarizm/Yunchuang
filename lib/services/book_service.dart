@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:crypto/crypto.dart';
@@ -325,6 +326,103 @@ class BookService {
       _chapterFactoriesFor(chapters, format: book.format),
     );
     return (before: before, after: chapters.length);
+  }
+
+  /// 用已经分好章的纯文本内容新建或更新一本书（供在线书源等结构化来源使用）。
+  ///
+  /// 同时在应用目录 `books/` 下落盘一份合并后的 UTF-8 `.txt` 文件并计算校验和，
+  /// 这样后续的备份恢复、本地阅读、重新分章与 WebDAV 进度同步都能按常规 TXT
+  /// 书无缝协作。更新既有书籍时复用 [_replaceChapters]，保留阅读进度、书签、
+  /// 笔记、生词以及用户自定义的封面、作者、书架与系列信息。
+  Future<Book> upsertStructuredTextBook({
+    int? existingBookId,
+    required String title,
+    String author = '',
+    String? description,
+    required List<ParsedChapter> chapters,
+  }) async {
+    final trimmedTitle = title.trim();
+    if (trimmedTitle.isEmpty) {
+      throw ArgumentError('书名不能为空');
+    }
+    if (chapters.isEmpty) {
+      throw ArgumentError('书籍没有可导入的章节');
+    }
+
+    final normalizedChapters = [
+      for (var index = 0; index < chapters.length; index++)
+        ParsedChapter(
+          title: chapters[index].title.trim().isEmpty
+              ? '第 ${index + 1} 章'
+              : chapters[index].title.trim(),
+          content: chapters[index].content,
+          sortOrder: index,
+        ),
+    ];
+
+    final buffer = StringBuffer();
+    for (var i = 0; i < normalizedChapters.length; i++) {
+      if (i > 0) buffer.write('\n\n');
+      final chapter = normalizedChapters[i];
+      buffer.writeln(chapter.title);
+      if (chapter.content.isNotEmpty) {
+        buffer.writeln();
+        buffer.write(chapter.content);
+      }
+    }
+    final bytes = utf8.encode(buffer.toString());
+    final fileHash = sha256.convert(bytes).toString();
+
+    final appDir = await _appDirectoryProvider();
+    final booksDir = Directory(p.join(appDir.path, 'books'));
+    if (!await booksDir.exists()) {
+      await booksDir.create(recursive: true);
+    }
+    final destPath = p.join(booksDir.path, '${_uuid.v4()}.txt');
+    await File(destPath).writeAsBytes(bytes, flush: true);
+
+    try {
+      final existing = existingBookId == null
+          ? null
+          : await _bookDao.getBookById(existingBookId);
+      final chapterFactories = _chapterFactoriesFor(
+        normalizedChapters,
+        format: 'txt',
+      );
+      if (existing != null) {
+        await _replaceChapters(
+          existing.id,
+          BooksCompanion(
+            filePath: Value(destPath),
+            format: const Value('txt'),
+            fileSize: Value(bytes.length),
+            fileHash: Value(fileHash),
+            updatedAt: Value(DateTime.now()),
+          ),
+          normalizedChapters,
+          chapterFactories,
+        );
+        await _deleteFileBestEffort(existing.filePath);
+        return (await _bookDao.getBookById(existing.id))!;
+      }
+
+      final bookId = await _bookDao.insertBookWithChapters(
+        BooksCompanion(
+          title: Value(trimmedTitle),
+          author: Value(author),
+          description: Value(description),
+          filePath: Value(destPath),
+          format: const Value('txt'),
+          fileSize: Value(bytes.length),
+          fileHash: Value(fileHash),
+        ),
+        chapterFactories,
+      );
+      return (await _bookDao.getBookById(bookId))!;
+    } catch (_) {
+      await _deleteFileBestEffort(destPath);
+      rethrow;
+    }
   }
 
   /// 换掉一本书的全部章节，阅读进度、书签、笔记、生词跟着挂到新章节上。

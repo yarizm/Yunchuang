@@ -7,8 +7,10 @@ import '../../providers/book_import_progress.dart';
 import '../../providers/book_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../services/book_service.dart';
+import '../../theme/glass_page_route.dart';
+import '../settings/silverbullet_source_page.dart';
 
-enum BookImportSource { files, folder }
+enum BookImportSource { files, folder, onlineSource }
 
 /// 把书弄进书架的三条路径：文件选择器、桌面拖拽、Android 分享。
 ///
@@ -63,13 +65,25 @@ class BookImportFlow {
             subtitle: const Text('递归查找文件夹中的支持格式书籍'),
             onTap: () => Navigator.pop(sheetContext, BookImportSource.folder),
           ),
+          ListTile(
+            leading: const Icon(Icons.cloud_download_outlined),
+            title: const Text('从在线书源拉取'),
+            subtitle: const Text('连接 SilverBullet 小说站点并自动更新章节'),
+            onTap: () =>
+                Navigator.pop(sheetContext, BookImportSource.onlineSource),
+          ),
           const SizedBox(height: 12),
         ],
       ),
     );
-    if (source != null && context.mounted) {
-      await _pickAndImport(context, ref, source);
+    if (source == null || !context.mounted) return;
+    if (source == BookImportSource.onlineSource) {
+      await Navigator.of(context, rootNavigator: true).push(
+        GlassPageRoute(builder: (_) => const SilverBulletSourcePage()),
+      );
+      return;
     }
+    await _pickAndImport(context, ref, source);
   }
 
   Future<void> _pickAndImport(

@@ -9,10 +9,12 @@ import 'pages/settings/settings_page.dart';
 import 'theme/app_motion.dart';
 import 'theme/app_theme.dart';
 import 'utils/app_orientation.dart';
+import 'providers/book_provider.dart';
 import 'providers/database_provider.dart';
 import 'providers/note_provider.dart';
 import 'providers/preferences_provider.dart';
 import 'providers/reading_stats_provider.dart';
+import 'providers/silverbullet_provider.dart';
 import 'providers/webdav_provider.dart';
 import 'widgets/animated_branch_container.dart';
 import 'widgets/app_background.dart';
@@ -135,6 +137,16 @@ class _MainShellState extends ConsumerState<MainShell> {
         ref.invalidate(allReadingProgressProvider);
         ref.invalidate(readingStatsProvider);
         ref.invalidate(readingHeatmapProvider);
+      }
+      if (!mounted) return;
+      final sbConfig = ref.read(silverBulletConfigProvider);
+      final sbResult = await ref
+          .read(autoSilverBulletSyncServiceProvider)
+          .syncIfEnabled(sbConfig);
+      if (mounted && sbResult != null && sbResult.hasLocalChanges) {
+        ref.invalidate(booksProvider);
+        ref.invalidate(allNotesProvider);
+        ref.invalidate(allReadingProgressProvider);
       }
       if (!mounted) return;
       await ref.read(autoBackupServiceProvider).runIfDue(config);
