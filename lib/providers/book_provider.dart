@@ -19,6 +19,23 @@ final selectedBookSeriesProvider = StateProvider<String?>((ref) => null);
 final selectedShelfBookIdsProvider =
     StateProvider.autoDispose<Set<int>>((ref) => const {});
 
+/// 记录当前正在阅读页打开的书籍 ID，供后台同步避让正在阅读的书籍。
+class ActiveReadingBookTracker {
+  int? _bookId;
+
+  int? get bookId => _bookId;
+
+  void enter(int bookId) => _bookId = bookId;
+
+  void leave(int bookId) {
+    if (_bookId == bookId) _bookId = null;
+  }
+}
+
+final activeReadingBookTrackerProvider = Provider<ActiveReadingBookTracker>(
+  (ref) => ActiveReadingBookTracker(),
+);
+
 class BookShelfPreferences {
   final BookSortMode sortMode;
   final BookShelfViewMode viewMode;

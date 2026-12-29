@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
@@ -99,13 +100,15 @@ class SilverBulletBookSyncState {
 
 /// 持久化 SilverBullet 书源的自动同步偏好与各书章节清单。
 ///
-/// 所有键名均以 `silverBullet` 开头，与站点地址、令牌一起在导出备份时整组排除。
+/// 所有键名均以 [SilverBulletConfig.keyPrefix] 开头，与站点地址、令牌一起在导出备份时整组排除。
 class SilverBulletSyncStateStore {
-  static const bookStatesKey = 'silverBulletBookStates';
-  static const autoSyncKey = 'silverBulletAutoSync';
-  static const autoImportNewKey = 'silverBulletAutoImportNew';
-  static const lastSyncAtKey = 'silverBulletLastSyncAt';
-  static const lastSyncSummaryKey = 'silverBulletLastSyncSummary';
+  static const bookStatesKey = '${SilverBulletConfig.keyPrefix}BookStates';
+  static const autoSyncKey = '${SilverBulletConfig.keyPrefix}AutoSync';
+  static const autoImportNewKey =
+      '${SilverBulletConfig.keyPrefix}AutoImportNew';
+  static const lastSyncAtKey = '${SilverBulletConfig.keyPrefix}LastSyncAt';
+  static const lastSyncSummaryKey =
+      '${SilverBulletConfig.keyPrefix}LastSyncSummary';
 
   final SharedPreferences _preferences;
 
@@ -150,12 +153,18 @@ class SilverBulletSyncStateStore {
       for (final entry in decoded.entries) {
         final key = entry.key.toString();
         final value = entry.value;
+        SilverBulletBookSyncState? parsed;
         if (value is Map<String, dynamic>) {
-          result[key] = SilverBulletBookSyncState.fromJson(value);
+          parsed = SilverBulletBookSyncState.fromJson(value);
         } else if (value is Map) {
-          result[key] = SilverBulletBookSyncState.fromJson(
+          parsed = SilverBulletBookSyncState.fromJson(
             value.map((k, v) => MapEntry(k.toString(), v)),
           );
+        }
+        if (parsed != null &&
+            parsed.sourceKey.isNotEmpty &&
+            parsed.bookId > 0) {
+          result[key] = parsed;
         }
       }
       return result;
@@ -223,7 +232,7 @@ class SilverBulletBookOverview {
       case SilverBulletBookStatus.upToDate:
         return '已同步 · 最新';
       case SilverBulletBookStatus.locallyDeleted:
-        return '本地已移除（点击可重新拉取）';
+        return '本地已移除（可重新拉取）';
       case SilverBulletBookStatus.hasUpdates:
         final parts = <String>[];
         if (addedChapters > 0) parts.add('新增 $addedChapters 章');
@@ -256,6 +265,7 @@ enum SilverBulletBookSyncOutcome {
   updated,
   unchanged,
   skippedDeleted,
+  skippedReading,
 }
 
 class SilverBulletBookSyncReport {
@@ -273,33 +283,47 @@ class SilverBulletBookSyncReport {
 }
 
 class SilverBulletSyncResult {
+  final int remoteBookCount;
   final int importedCount;
   final int updatedCount;
   final int unchangedCount;
   final int skippedDeletedCount;
+  final int skippedReadingCount;
   final int downloadedChapters;
+  final List<String> failedBooks;
 
   const SilverBulletSyncResult({
+    this.remoteBookCount = 0,
     this.importedCount = 0,
     this.updatedCount = 0,
     this.unchangedCount = 0,
     this.skippedDeletedCount = 0,
+    this.skippedReadingCount = 0,
     this.downloadedChapters = 0,
+    this.failedBooks = const [],
   });
 
   bool get hasLocalChanges => importedCount > 0 || updatedCount > 0;
 
   String get summary {
-    if (importedCount == 0 && updatedCount == 0) {
-      if (unchangedCount == 0 && skippedDeletedCount == 0) {
-        return '站点上暂未找到可同步的小说目录';
-      }
-      return '已是最新，无需更新';
+    if (remoteBookCount == 0 &&
+        importedCount == 0 &&
+        updatedCount == 0 &&
+        unchangedCount == 0 &&
+        skippedDeletedCount == 0 &&
+        failedBooks.isEmpty) {
+      return '站点上暂未找到可同步的小说目录';
+    }
+    if (importedCount == 0 && updatedCount == 0 && failedBooks.isEmpty) {
+      return skippedReadingCount > 0
+          ? '正在阅读的书籍将在退出后更新'
+          : '已是最新，无需更新';
     }
     final parts = <String>[];
     if (importedCount > 0) parts.add('新增 $importedCount 本');
     if (updatedCount > 0) parts.add('更新 $updatedCount 本');
     if (downloadedChapters > 0) parts.add('拉取 $downloadedChapters 章');
+    if (failedBooks.isNotEmpty) parts.add('${failedBooks.length} 本失败');
     return '同步完成：${parts.join('，')}';
   }
 }
@@ -307,11 +331,12 @@ class SilverBulletSyncResult {
 /// 将 SilverBullet 小说站点同步到本地书库。
 ///
 /// 核心原则：
-/// 1. 增量拉取：基于 `GET /.fs` 返回的 `lastModified` 与 `size`，只下载新增或改动的章；
-///    未变化的章直接复用本地数据库已有正文；
-/// 2. 保护阅读数据：复用 [BookService.upsertStructuredTextBook]，章节更新时自动迁移
-///    阅读进度、书签、划线、笔记与生词；
-/// 3. 尊重本地删除：自动同步时若发现某本书曾导入过但已在本地书架被删除，不再强行拉回；
+/// 1. 串行互斥：通过内部异步锁避免启动自动同步与手动点击并发冲突导致重复建书或状态覆盖；
+/// 2. 增量拉取：基于 `GET /.fs` 返回的 `lastModified` 与 `size`，只下载新增或改动的章；
+///    未变化的章在标题一致时直接复用本地数据库已有正文；
+/// 3. 保护阅读数据：复用 [BookService.upsertStructuredTextBook]，章节更新时自动迁移
+///    阅读进度、书签、划线、笔记与生词；后台自动同步会跳过当前正在阅读页打开的书；
+/// 4. 尊重本地删除：自动同步时若发现某本书曾导入过但已在本地书架被删除，不再强行拉回；
 ///    手动点「拉取」或「立即同步」仍可重新导入。
 class SilverBulletSyncService {
   static const _downloadConcurrency = 4;
@@ -320,22 +345,36 @@ class SilverBulletSyncService {
   final BookService _bookService;
   final BookDao _bookDao;
   final SilverBulletSyncStateStore _store;
+  final int? Function()? _activeBookIdProvider;
   final DateTime Function() _now;
+
+  Future<void> _serialTail = Future<void>.value();
 
   SilverBulletSyncService({
     required SilverBulletService service,
     required BookService bookService,
     required BookDao bookDao,
     required SilverBulletSyncStateStore store,
+    int? Function()? activeBookIdProvider,
     DateTime Function()? now,
   })  : _service = service,
         _bookService = bookService,
         _bookDao = bookDao,
         _store = store,
+        _activeBookIdProvider = activeBookIdProvider,
         _now = now ?? DateTime.now;
 
   static String buildSourceKey(SilverBulletConfig config, String folderName) =>
       '${config.normalizedBaseUrl}|$folderName';
+
+  Future<T> _runSerialized<T>(Future<T> Function() action) {
+    final prev = _serialTail;
+    final completer = Completer<void>();
+    _serialTail = completer.future;
+    return prev.then((_) => action()).whenComplete(() {
+      if (!completer.isCompleted) completer.complete();
+    });
+  }
 
   /// 查看远端书目清单及其与本地的差异状态，不下载章节正文。
   Future<List<SilverBulletBookOverview>> inspectRemoteBooks(
@@ -381,7 +420,7 @@ class SilverBulletSyncService {
           await _bookDao.getChapterSummariesForBook(localBook.id);
       final diff = _diffChapters(state.chapters, remoteBook.chapters);
       final isExactMatch = !diff.hasChanges &&
-          localSummaries.length == remoteBook.chapters.length;
+          _summariesMatchMetadata(localSummaries, state.chapters);
 
       overviews.add(
         SilverBulletBookOverview(
@@ -401,11 +440,58 @@ class SilverBulletSyncService {
     return overviews;
   }
 
+  /// 重新获取最新目录清单后同步指定文件夹对应的单本书，避免使用页面上的过期快照。
+  Future<SilverBulletBookSyncReport> syncBookByFolder(
+    SilverBulletConfig config,
+    String folderName, {
+    bool allowReimportDeleted = true,
+    void Function(int completedChapters, int totalChapters)? onChapterProgress,
+  }) {
+    return _runSerialized(() async {
+      final remoteBooks = await _service.listRemoteBooks(config);
+      SilverBulletRemoteBook? target;
+      for (final book in remoteBooks) {
+        if (book.folderName == folderName) {
+          target = book;
+          break;
+        }
+      }
+      if (target == null) {
+        throw SilverBulletException('站点上已找不到《$folderName》目录');
+      }
+      return _syncBookLocked(
+        config,
+        target,
+        allowReimportDeleted: allowReimportDeleted,
+        skipIfActivelyReading: false,
+        onChapterProgress: onChapterProgress,
+      );
+    });
+  }
+
   /// 同步单本书籍（新增或增量更新）。
   Future<SilverBulletBookSyncReport> syncBook(
     SilverBulletConfig config,
     SilverBulletRemoteBook remoteBook, {
     bool allowReimportDeleted = true,
+    void Function(int completedChapters, int totalChapters)? onChapterProgress,
+  }) {
+    return _runSerialized(
+      () => _syncBookLocked(
+        config,
+        remoteBook,
+        allowReimportDeleted: allowReimportDeleted,
+        skipIfActivelyReading: false,
+        onChapterProgress: onChapterProgress,
+      ),
+    );
+  }
+
+  Future<SilverBulletBookSyncReport> _syncBookLocked(
+    SilverBulletConfig config,
+    SilverBulletRemoteBook remoteBook, {
+    required bool allowReimportDeleted,
+    required bool skipIfActivelyReading,
     void Function(int completedChapters, int totalChapters)? onChapterProgress,
   }) async {
     if (remoteBook.chapters.isEmpty) {
@@ -430,14 +516,27 @@ class SilverBulletSyncService {
       );
     }
 
+    if (skipIfActivelyReading &&
+        existingBook != null &&
+        _activeBookIdProvider?.call() == existingBook.id) {
+      return SilverBulletBookSyncReport(
+        outcome: SilverBulletBookSyncOutcome.skippedReading,
+        book: existingBook,
+        totalChapters: remoteBook.chapters.length,
+        downloadedChapters: 0,
+      );
+    }
+
     final existingSummaries = existingBook == null
         ? const <Chapter>[]
         : await _bookDao.getChapterSummariesForBook(existingBook.id);
 
-    if (existingBook != null &&
+    final localMatchesState = existingBook != null &&
         previousState != null &&
-        !_diffChapters(previousState.chapters, remoteBook.chapters).hasChanges &&
-        existingSummaries.length == remoteBook.chapters.length) {
+        _summariesMatchMetadata(existingSummaries, previousState.chapters);
+
+    if (localMatchesState &&
+        !_diffChapters(previousState.chapters, remoteBook.chapters).hasChanges) {
       return SilverBulletBookSyncReport(
         outcome: SilverBulletBookSyncOutcome.unchanged,
         book: existingBook,
@@ -446,12 +545,11 @@ class SilverBulletSyncService {
       );
     }
 
-    // 若旧章节清单与数据库章节数一一对应，建立 path -> (旧元数据, 旧 chapterId)
+    // 若旧章节清单与数据库章节数及标题一一对应，建立 path -> (旧元数据, 旧 chapterId)
     // 索引，未变动的章节直接从本地库读取正文，跳过网络下载。
-    final reusableByPath = <String, ({SilverBulletSyncedChapter meta, int id})>{};
-    if (existingBook != null &&
-        previousState != null &&
-        existingSummaries.length == previousState.chapters.length) {
+    final reusableByPath =
+        <String, ({SilverBulletSyncedChapter meta, int id})>{};
+    if (localMatchesState) {
       for (var i = 0; i < previousState.chapters.length; i++) {
         final meta = previousState.chapters[i];
         reusableByPath[meta.path] = (meta: meta, id: existingSummaries[i].id);
@@ -483,8 +581,11 @@ class SilverBulletSyncService {
     onChapterProgress?.call(completed, total);
 
     // 限制并发数批量拉取有变化/新增的章节。
-    for (var offset = 0; offset < toDownload.length; offset += _downloadConcurrency) {
-      final batchEnd = math.min(offset + _downloadConcurrency, toDownload.length);
+    for (var offset = 0;
+        offset < toDownload.length;
+        offset += _downloadConcurrency) {
+      final batchEnd =
+          math.min(offset + _downloadConcurrency, toDownload.length);
       final batchIndexes = toDownload.sublist(offset, batchEnd);
       final downloaded = await Future.wait(
         batchIndexes.map((chapterIndex) async {
@@ -507,15 +608,36 @@ class SilverBulletSyncService {
       onChapterProgress?.call(completed, total);
     }
 
+    // 写库前再次确认在下载期间用户没有打开这本书（后台自动同步场景）。
+    if (skipIfActivelyReading &&
+        existingBook != null &&
+        _activeBookIdProvider?.call() == existingBook.id) {
+      return SilverBulletBookSyncReport(
+        outcome: SilverBulletBookSyncOutcome.skippedReading,
+        book: existingBook,
+        totalChapters: total,
+        downloadedChapters: toDownload.length,
+      );
+    }
+
     final finalChapters = [
       for (var i = 0; i < total; i++) parsedChapters[i]!,
     ];
 
-    final savedBook = await _bookService.upsertStructuredTextBook(
-      existingBookId: existingBook?.id,
-      title: remoteBook.title,
-      chapters: finalChapters,
-    );
+    final Book savedBook;
+    try {
+      savedBook = await _bookService.upsertStructuredTextBook(
+        existingBookId: existingBook?.id,
+        title: remoteBook.title,
+        chapters: finalChapters,
+      );
+    } on BookDeletedDuringUpdateException {
+      return SilverBulletBookSyncReport(
+        outcome: SilverBulletBookSyncOutcome.skippedDeleted,
+        totalChapters: total,
+        downloadedChapters: toDownload.length,
+      );
+    }
 
     final syncedAt = _now();
     await _store.saveBookState(
@@ -549,86 +671,115 @@ class SilverBulletSyncService {
   /// 同步站点上的全部书籍。
   ///
   /// [autoMode] 为 true 时：
-  /// - 已关联的本地书自动检查并增量更新；
+  /// - 已关联的本地书自动检查并增量更新（跳过当前正在阅读页打开的书）；
   /// - 从未导入过的新书仅在 [SilverBulletSyncStateStore.autoImportNewEnabled] 开启时导入；
   /// - 曾导入过但被用户在书架删除的书自动跳过，避免「删了又回来」。
   Future<SilverBulletSyncResult> syncAll(
     SilverBulletConfig config, {
     bool autoMode = false,
     void Function(SilverBulletSyncProgress progress)? onProgress,
-  }) async {
-    final remoteBooks = await _service.listRemoteBooks(config);
-    final allStates = _store.loadAllBookStates();
-    final autoImportNew = _store.autoImportNewEnabled;
+  }) {
+    return _runSerialized(() async {
+      final remoteBooks = await _service.listRemoteBooks(config);
+      final allStates = _store.loadAllBookStates();
+      final autoImportNew = _store.autoImportNewEnabled;
 
-    var imported = 0;
-    var updated = 0;
-    var unchanged = 0;
-    var skippedDeleted = 0;
-    var downloadedChapters = 0;
+      var imported = 0;
+      var updated = 0;
+      var unchanged = 0;
+      var skippedDeleted = 0;
+      var skippedReading = 0;
+      var downloadedChapters = 0;
+      final failedBooks = <String>[];
 
-    for (var index = 0; index < remoteBooks.length; index++) {
-      final remoteBook = remoteBooks[index];
-      final key = buildSourceKey(config, remoteBook.folderName);
-      final previousState = allStates[key];
+      for (var index = 0; index < remoteBooks.length; index++) {
+        final remoteBook = remoteBooks[index];
+        final key = buildSourceKey(config, remoteBook.folderName);
+        final previousState = allStates[key];
 
-      if (autoMode && previousState == null && !autoImportNew) {
-        continue;
-      }
+        if (autoMode && previousState == null && !autoImportNew) {
+          continue;
+        }
 
-      onProgress?.call(
-        SilverBulletSyncProgress(
-          completedBooks: index,
-          totalBooks: remoteBooks.length,
-          currentBookTitle: remoteBook.title,
-          completedChapters: 0,
-          totalChapters: remoteBook.chapters.length,
-        ),
-      );
+        onProgress?.call(
+          SilverBulletSyncProgress(
+            completedBooks: index,
+            totalBooks: remoteBooks.length,
+            currentBookTitle: remoteBook.title,
+            completedChapters: 0,
+            totalChapters: remoteBook.chapters.length,
+          ),
+        );
 
-      final report = await syncBook(
-        config,
-        remoteBook,
-        allowReimportDeleted: !autoMode,
-        onChapterProgress: (done, total) {
-          onProgress?.call(
-            SilverBulletSyncProgress(
-              completedBooks: index,
-              totalBooks: remoteBooks.length,
-              currentBookTitle: remoteBook.title,
-              completedChapters: done,
-              totalChapters: total,
-            ),
+        try {
+          final report = await _syncBookLocked(
+            config,
+            remoteBook,
+            allowReimportDeleted: !autoMode,
+            skipIfActivelyReading: autoMode,
+            onChapterProgress: (done, total) {
+              onProgress?.call(
+                SilverBulletSyncProgress(
+                  completedBooks: index,
+                  totalBooks: remoteBooks.length,
+                  currentBookTitle: remoteBook.title,
+                  completedChapters: done,
+                  totalChapters: total,
+                ),
+              );
+            },
           );
-        },
-      );
 
-      downloadedChapters += report.downloadedChapters;
-      switch (report.outcome) {
-        case SilverBulletBookSyncOutcome.imported:
-          imported++;
-          break;
-        case SilverBulletBookSyncOutcome.updated:
-          updated++;
-          break;
-        case SilverBulletBookSyncOutcome.unchanged:
-          unchanged++;
-          break;
-        case SilverBulletBookSyncOutcome.skippedDeleted:
-          skippedDeleted++;
-          break;
+          downloadedChapters += report.downloadedChapters;
+          switch (report.outcome) {
+            case SilverBulletBookSyncOutcome.imported:
+              imported++;
+              break;
+            case SilverBulletBookSyncOutcome.updated:
+              updated++;
+              break;
+            case SilverBulletBookSyncOutcome.unchanged:
+              unchanged++;
+              break;
+            case SilverBulletBookSyncOutcome.skippedDeleted:
+              skippedDeleted++;
+              break;
+            case SilverBulletBookSyncOutcome.skippedReading:
+              skippedReading++;
+              break;
+          }
+        } on SilverBulletException catch (error) {
+          if (error.isFatalForBatch) rethrow;
+          failedBooks.add(remoteBook.title);
+        } catch (_) {
+          failedBooks.add(remoteBook.title);
+        }
       }
-    }
 
-    final result = SilverBulletSyncResult(
-      importedCount: imported,
-      updatedCount: updated,
-      unchangedCount: unchanged,
-      skippedDeletedCount: skippedDeleted,
-      downloadedChapters: downloadedChapters,
-    );
-    await _store.recordSyncOutcome(at: _now(), summary: result.summary);
-    return result;
+      final result = SilverBulletSyncResult(
+        remoteBookCount: remoteBooks.length,
+        importedCount: imported,
+        updatedCount: updated,
+        unchangedCount: unchanged,
+        skippedDeletedCount: skippedDeleted,
+        skippedReadingCount: skippedReading,
+        downloadedChapters: downloadedChapters,
+        failedBooks: List.unmodifiable(failedBooks),
+      );
+      await _store.recordSyncOutcome(at: _now(), summary: result.summary);
+      return result;
+    });
+  }
+
+  bool _summariesMatchMetadata(
+    List<Chapter> summaries,
+    List<SilverBulletSyncedChapter> metadata,
+  ) {
+    if (summaries.length != metadata.length) return false;
+    for (var i = 0; i < summaries.length; i++) {
+      if (summaries[i].title != metadata[i].title) return false;
+    }
+    return true;
   }
 
   _ChapterDiff _diffChapters(

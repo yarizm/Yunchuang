@@ -146,6 +146,7 @@ class _MainShellState extends ConsumerState<MainShell> {
       if (mounted && sbResult != null && sbResult.hasLocalChanges) {
         ref.invalidate(booksProvider);
         ref.invalidate(allNotesProvider);
+        ref.invalidate(notesForBookProvider);
         ref.invalidate(allReadingProgressProvider);
       }
       if (!mounted) return;

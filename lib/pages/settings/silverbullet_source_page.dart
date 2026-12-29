@@ -4,6 +4,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/book_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/note_provider.dart';
+import '../../providers/reading_stats_provider.dart';
 import '../../providers/silverbullet_provider.dart';
 import '../../services/silverbullet_service.dart';
 import '../../services/silverbullet_sync_service.dart';
@@ -68,17 +69,12 @@ class _SilverBulletSourcePageState
         .showSnackBar(SnackBar(content: Text(message)));
   }
 
-  Future<SilverBulletConfig> _persistForm() async {
-    final config = _formConfig;
-    await ref.read(silverBulletConfigProvider.notifier).save(config);
-    return config;
-  }
-
-  void _invalidateLibrary() {
-    ref.invalidate(booksProvider);
-    ref.invalidate(allNotesProvider);
-    ref.invalidate(notesForBookProvider);
-    ref.invalidate(allReadingProgressProvider);
+  void _invalidateLibrary(ProviderContainer container) {
+    container.invalidate(booksProvider);
+    container.invalidate(allNotesProvider);
+    container.invalidate(notesForBookProvider);
+    container.invalidate(allReadingProgressProvider);
+    container.invalidate(readingStatsProvider);
   }
 
   Future<void> _run(Future<void> Function() action) async {
@@ -104,11 +100,13 @@ class _SilverBulletSourcePageState
     }
   }
 
+  /// 先校验站点与令牌，连接成功后再持久化配置，避免手误覆盖已可用的配置。
   Future<void> _testAndInspect() => _run(() async {
-        final config = await _persistForm();
-        final list = await ref
-            .read(silverBulletSyncServiceProvider)
-            .inspectRemoteBooks(config);
+        final config = _formConfig;
+        final configNotifier = ref.read(silverBulletConfigProvider.notifier);
+        final syncService = ref.read(silverBulletSyncServiceProvider);
+        final list = await syncService.inspectRemoteBooks(config);
+        await configNotifier.save(config);
         if (!mounted) return;
         setState(() => _overviews = list);
         _report(
@@ -119,8 +117,12 @@ class _SilverBulletSourcePageState
       });
 
   Future<void> _syncAll() => _run(() async {
-        final config = await _persistForm();
+        final config = _formConfig;
+        final container = ProviderScope.containerOf(context, listen: false);
+        final configNotifier = ref.read(silverBulletConfigProvider.notifier);
         final syncService = ref.read(silverBulletSyncServiceProvider);
+        await configNotifier.save(config);
+
         final result = await syncService.syncAll(
           config,
           autoMode: false,
@@ -130,20 +132,27 @@ class _SilverBulletSourcePageState
           },
         );
         if (result.hasLocalChanges) {
-          _invalidateLibrary();
+          _invalidateLibrary(container);
         }
-        final refreshed = await syncService.inspectRemoteBooks(config);
-        if (!mounted) return;
-        setState(() => _overviews = refreshed);
+        try {
+          final refreshed = await syncService.inspectRemoteBooks(config);
+          if (mounted) setState(() => _overviews = refreshed);
+        } catch (_) {
+          // 同步本身已成功，书目刷新失败不覆盖同步结果提示。
+        }
         _report(result.summary);
       });
 
   Future<void> _syncSingleBook(SilverBulletRemoteBook book) => _run(() async {
-        final config = await _persistForm();
+        final config = _formConfig;
+        final container = ProviderScope.containerOf(context, listen: false);
+        final configNotifier = ref.read(silverBulletConfigProvider.notifier);
         final syncService = ref.read(silverBulletSyncServiceProvider);
-        final report = await syncService.syncBook(
+        await configNotifier.save(config);
+
+        final report = await syncService.syncBookByFolder(
           config,
-          book,
+          book.folderName,
           allowReimportDeleted: true,
           onChapterProgress: (done, total) {
             if (!mounted) return;
@@ -160,11 +169,14 @@ class _SilverBulletSourcePageState
         );
         if (report.outcome == SilverBulletBookSyncOutcome.imported ||
             report.outcome == SilverBulletBookSyncOutcome.updated) {
-          _invalidateLibrary();
+          _invalidateLibrary(container);
         }
-        final refreshed = await syncService.inspectRemoteBooks(config);
-        if (!mounted) return;
-        setState(() => _overviews = refreshed);
+        try {
+          final refreshed = await syncService.inspectRemoteBooks(config);
+          if (mounted) setState(() => _overviews = refreshed);
+        } catch (_) {
+          // 同上，不覆盖已完成的同步结果提示。
+        }
         switch (report.outcome) {
           case SilverBulletBookSyncOutcome.imported:
             _report('已导入《${book.title}》（共 ${report.totalChapters} 章）');
@@ -180,7 +192,22 @@ class _SilverBulletSourcePageState
           case SilverBulletBookSyncOutcome.skippedDeleted:
             _report('已跳过《${book.title}》');
             break;
+          case SilverBulletBookSyncOutcome.skippedReading:
+            _report('《${book.title}》正在阅读中，退出阅读页后再更新');
+            break;
         }
+      });
+
+  Future<void> _clearConfig() => _run(() async {
+        final configNotifier = ref.read(silverBulletConfigProvider.notifier);
+        final store = ref.read(silverBulletSyncStateStoreProvider);
+        await configNotifier.clear();
+        await store.clearAll();
+        _urlController.clear();
+        _tokenController.clear();
+        if (!mounted) return;
+        setState(() => _overviews = null);
+        _report('已清除书源配置（本地已导入书籍保留）');
       });
 
   Widget _buildAutoSyncControls() {
@@ -314,9 +341,17 @@ class _SilverBulletSourcePageState
         return OutlinedButton(
           key: actionKey,
           onPressed: _busy ? null : () => _syncSingleBook(item.remoteBook),
-          child: const Text('重新拉取'),
+          child: const Text('重拉'),
         );
     }
+  }
+
+  String _formatProgress(SilverBulletSyncProgress progress) {
+    final bookPart = progress.totalBooks > 1
+        ? '第 ${progress.completedBooks + 1}/${progress.totalBooks} 本 · '
+        : '';
+    return '正在同步《${progress.currentBookTitle}》'
+        '（$bookPart${progress.completedChapters}/${progress.totalChapters} 章）';
   }
 
   @override
@@ -331,6 +366,7 @@ class _SilverBulletSourcePageState
         leading: Padding(
           padding: const EdgeInsets.all(8.0),
           child: IconButton.filled(
+            tooltip: '返回',
             icon: const Icon(Icons.arrow_back, size: 20),
             onPressed: () => Navigator.pop(context),
           ),
@@ -391,6 +427,11 @@ class _SilverBulletSourcePageState
                       icon: const Icon(Icons.cloud_download_outlined, size: 18),
                       label: const Text('立即同步'),
                     ),
+                    TextButton(
+                      key: const Key('silverbullet-clear'),
+                      onPressed: _busy ? null : _clearConfig,
+                      child: const Text('清除配置'),
+                    ),
                     if (_busy && progress == null)
                       const SizedBox(
                         width: 18,
@@ -408,8 +449,7 @@ class _SilverBulletSourcePageState
                   ),
                   const SizedBox(height: 6),
                   Text(
-                    '正在同步《${progress.currentBookTitle}》'
-                    '（${progress.completedChapters}/${progress.totalChapters} 章）',
+                    _formatProgress(progress),
                     style: theme.textTheme.bodySmall,
                   ),
                 ],

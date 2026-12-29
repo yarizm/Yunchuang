@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -13,12 +15,14 @@ class _FakeSilverBulletSyncService implements SilverBulletSyncService {
   final Object? failWith;
   List<SilverBulletBookOverview> overviews;
   SilverBulletConfig? lastConfig;
+  Completer<void>? syncGate;
   int syncAllCalls = 0;
   int syncBookCalls = 0;
 
   _FakeSilverBulletSyncService({
     this.failWith,
     this.overviews = const [],
+    this.syncGate,
   });
 
   @override
@@ -31,6 +35,24 @@ class _FakeSilverBulletSyncService implements SilverBulletSyncService {
   }
 
   @override
+  Future<SilverBulletBookSyncReport> syncBookByFolder(
+    SilverBulletConfig config,
+    String folderName, {
+    bool allowReimportDeleted = true,
+    void Function(int completedChapters, int totalChapters)? onChapterProgress,
+  }) {
+    final target = overviews
+        .firstWhere((item) => item.remoteBook.folderName == folderName)
+        .remoteBook;
+    return syncBook(
+      config,
+      target,
+      allowReimportDeleted: allowReimportDeleted,
+      onChapterProgress: onChapterProgress,
+    );
+  }
+
+  @override
   Future<SilverBulletBookSyncReport> syncBook(
     SilverBulletConfig config,
     SilverBulletRemoteBook remoteBook, {
@@ -39,6 +61,7 @@ class _FakeSilverBulletSyncService implements SilverBulletSyncService {
   }) async {
     lastConfig = config;
     syncBookCalls++;
+    if (syncGate != null) await syncGate!.future;
     if (failWith != null) throw failWith!;
     onChapterProgress?.call(
       remoteBook.chapters.length,
@@ -70,6 +93,7 @@ class _FakeSilverBulletSyncService implements SilverBulletSyncService {
   }) async {
     lastConfig = config;
     syncAllCalls++;
+    if (syncGate != null) await syncGate!.future;
     if (failWith != null) throw failWith!;
     var imported = 0;
     var downloaded = 0;
@@ -90,6 +114,7 @@ class _FakeSilverBulletSyncService implements SilverBulletSyncService {
     }
     overviews = next;
     return SilverBulletSyncResult(
+      remoteBookCount: overviews.length,
       importedCount: imported,
       downloadedChapters: downloaded,
     );
@@ -161,7 +186,7 @@ void main() {
     expect(tokenField.obscureText, isTrue);
   });
 
-  testWidgets('输入站点和令牌后可测试连接并立即同步章节', (tester) async {
+  testWidgets('输入站点和令牌后可测试连接、立即同步并支持清除配置', (tester) async {
     final syncService = _FakeSilverBulletSyncService(
       overviews: const [
         SilverBulletBookOverview(
@@ -196,22 +221,95 @@ void main() {
 
     expect(syncService.syncAllCalls, 1);
     expect(find.text('1 章 · 已同步 · 最新'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('silverbullet-clear')));
+    await tester.pumpAndSettle();
+    expect(prefs.getString('silverBulletBaseUrl'), isNull);
+    expect(prefs.getString('silverBulletToken'), isNull);
+    expect(find.text('夏莉尔番外'), findsNothing);
   });
 
-  testWidgets('认证失败时展示明确提示，并支持切换启动自动更新开关', (tester) async {
+  testWidgets('认证失败时不覆盖已有可用配置，且支持切换自动更新开关', (tester) async {
     final prefs = await _pump(
       tester,
       syncService: _FakeSilverBulletSyncService(
         failWith: const SilverBulletException('认证失败，请检查访问令牌'),
       ),
+      prefs: const {
+        'silverBulletBaseUrl': 'https://good.example.com',
+        'silverBulletToken': 'good-token',
+      },
     );
 
+    await tester.enterText(
+      find.byKey(const Key('silverbullet-token')),
+      'bad-token',
+    );
     await tester.tap(find.byKey(const Key('silverbullet-test')));
     await tester.pumpAndSettle();
     expect(find.text('认证失败，请检查访问令牌'), findsWidgets);
+    expect(prefs.getString('silverBulletToken'), 'good-token');
 
     await tester.tap(find.byKey(const Key('silverbullet-auto-sync')));
     await tester.pumpAndSettle();
     expect(prefs.getBool('silverBulletAutoSync'), isFalse);
+  });
+
+  testWidgets('同步中途退出页面不抛出 StateError', (tester) async {
+    final gate = Completer<void>();
+    final syncService = _FakeSilverBulletSyncService(
+      syncGate: gate,
+      overviews: const [
+        SilverBulletBookOverview(
+          remoteBook: sampleBook,
+          status: SilverBulletBookStatus.notImported,
+        ),
+      ],
+    );
+    SharedPreferences.setMockInitialValues(const {
+      'silverBulletBaseUrl': 'https://notes.example.com',
+      'silverBulletToken': 'tok-abc',
+    });
+    final instance = await SharedPreferences.getInstance();
+
+    tester.view.physicalSize = const Size(500, 1600);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(instance),
+          silverBulletSyncServiceProvider.overrideWithValue(syncService),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.lightTheme,
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: ElevatedButton(
+                onPressed: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const SilverBulletSourcePage(),
+                  ),
+                ),
+                child: const Text('open'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('silverbullet-sync-all')));
+    await tester.pump();
+    // 同步未结束时立刻返回上一页
+    await tester.tap(find.byTooltip('返回'));
+    await tester.pumpAndSettle();
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 }

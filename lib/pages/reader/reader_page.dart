@@ -11,6 +11,7 @@ import '../../models/reader_locator.dart';
 import '../../models/tts_highlight.dart';
 import '../../providers/ai/agent_models.dart';
 import '../../providers/ai/spoiler_protection_provider.dart';
+import '../../providers/book_provider.dart';
 import '../../providers/book_reading_settings_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/note_provider.dart';
@@ -104,6 +105,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   late final ProgressDao _progressDao;
   late final ReaderChapterStore _chapterStore;
   late final ReaderTtsCoordinator _ttsCoordinator;
+  late final ActiveReadingBookTracker _activeBookTracker;
 
   /// 全局的方向设置，退出阅读器时交还用。
   String _appOrientation = ReadingDefaults.preferredOrientation;
@@ -129,6 +131,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   @override
   void initState() {
     super.initState();
+    _activeBookTracker = ref.read(activeReadingBookTrackerProvider)
+      ..enter(widget.bookId);
     _readerController = ref.read(readerControllerProvider(widget.bookId));
     _progressDao = ref.read(progressDaoProvider);
     _chapterStore = ReaderChapterStore(
@@ -431,6 +435,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       sc.dispose();
     }
     _ttsCoordinator.dispose();
+    _activeBookTracker.leave(widget.bookId);
     // 退出阅读器就交还给全局的方向设置。dispose 里不能再碰 ref，所以用
     // 上次 apply 时记下的值。
     if (supportsReaderLandscape) applyAppOrientation(_appOrientation);

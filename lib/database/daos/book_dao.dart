@@ -427,14 +427,17 @@ class BookDao extends DatabaseAccessor<AppDatabase> with _$BookDaoMixin {
   Future<void> moveProgress(
     int bookId,
     int chapterId,
-    double positionInChapter,
-  ) {
+    double positionInChapter, {
+    double? percentage,
+  }) {
     return (update(readingProgress)
           ..where((progress) => progress.bookId.equals(bookId)))
         .write(
       ReadingProgressCompanion(
         chapterId: Value(chapterId),
         positionInChapter: Value(positionInChapter),
+        percentage:
+            percentage == null ? const Value.absent() : Value(percentage),
       ),
     );
   }

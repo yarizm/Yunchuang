@@ -3,12 +3,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../services/silverbullet_service.dart';
 import '../services/silverbullet_sync_service.dart';
+import 'book_provider.dart';
 import 'database_provider.dart';
 import 'preferences_provider.dart';
 
 class SilverBulletConfigNotifier extends Notifier<SilverBulletConfig> {
-  static const _kBaseUrl = 'silverBulletBaseUrl';
-  static const _kToken = 'silverBulletToken';
+  static const _kBaseUrl = '${SilverBulletConfig.keyPrefix}BaseUrl';
+  static const _kToken = '${SilverBulletConfig.keyPrefix}Token';
 
   @override
   SilverBulletConfig build() {
@@ -73,6 +74,8 @@ final silverBulletSyncServiceProvider =
     bookService: ref.watch(bookServiceProvider),
     bookDao: ref.watch(bookDaoProvider),
     store: ref.watch(silverBulletSyncStateStoreProvider),
+    activeBookIdProvider: () =>
+        ref.read(activeReadingBookTrackerProvider).bookId,
   );
 });
 

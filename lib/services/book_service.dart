@@ -331,9 +331,14 @@ class BookService {
   /// 用已经分好章的纯文本内容新建或更新一本书（供在线书源等结构化来源使用）。
   ///
   /// 同时在应用目录 `books/` 下落盘一份合并后的 UTF-8 `.txt` 文件并计算校验和，
-  /// 这样后续的备份恢复、本地阅读、重新分章与 WebDAV 进度同步都能按常规 TXT
-  /// 书无缝协作。更新既有书籍时复用 [_replaceChapters]，保留阅读进度、书签、
-  /// 笔记、生词以及用户自定义的封面、作者、书架与系列信息。
+  /// 这样后续的备份恢复与本地阅读都能按常规 TXT 书协作。更新既有书籍时复用
+  /// [_replaceChapters]，保留阅读进度、书签、笔记、生词以及用户自定义的封面、
+  /// 作者、书架与系列信息。
+  ///
+  /// 若传入了 [existingBookId] 但同步期间该书已被用户删除，将抛出
+  /// [BookDeletedDuringUpdateException]，避免静默复活已删除书籍。
+  /// 若未传入 [existingBookId] 且库中已有完全相同校验和的书籍（如备份恢复后），
+  /// 将直接关联该书并跳过重复插入。
   Future<Book> upsertStructuredTextBook({
     int? existingBookId,
     required String title,
@@ -341,37 +346,50 @@ class BookService {
     String? description,
     required List<ParsedChapter> chapters,
   }) async {
-    final trimmedTitle = title.trim();
+    final trimmedTitle = _truncateSafe(title.trim(), 500);
     if (trimmedTitle.isEmpty) {
       throw ArgumentError('书名不能为空');
     }
     if (chapters.isEmpty) {
       throw ArgumentError('书籍没有可导入的章节');
     }
+    final safeAuthor = _truncateSafe(author.trim(), 200);
 
     final normalizedChapters = [
       for (var index = 0; index < chapters.length; index++)
         ParsedChapter(
-          title: chapters[index].title.trim().isEmpty
-              ? '第 ${index + 1} 章'
-              : chapters[index].title.trim(),
+          title: _truncateSafe(
+            chapters[index].title.trim().isEmpty
+                ? '第 ${index + 1} 章'
+                : chapters[index].title.trim(),
+            500,
+          ),
           content: chapters[index].content,
           sortOrder: index,
         ),
     ];
 
-    final buffer = StringBuffer();
-    for (var i = 0; i < normalizedChapters.length; i++) {
-      if (i > 0) buffer.write('\n\n');
-      final chapter = normalizedChapters[i];
-      buffer.writeln(chapter.title);
-      if (chapter.content.isNotEmpty) {
-        buffer.writeln();
-        buffer.write(chapter.content);
+    final serialized = await Isolate.run(
+      () => _serializeAndHashChapters([
+        for (final chapter in normalizedChapters)
+          (title: chapter.title, content: chapter.content),
+      ]),
+    );
+    final bytes = serialized.bytes;
+    final fileHash = serialized.fileHash;
+
+    // 备份恢复后本地已有同一份书、只是同步状态未随备份导出时，直接复用已有书籍避免重复导入。
+    if (existingBookId == null) {
+      final duplicateByHash = await _bookDao.getBookByFileHash(fileHash);
+      if (duplicateByHash != null) {
+        return duplicateByHash;
+      }
+    } else {
+      final existingCheck = await _bookDao.getBookById(existingBookId);
+      if (existingCheck == null) {
+        throw const BookDeletedDuringUpdateException('书籍在同步期间已被删除');
       }
     }
-    final bytes = utf8.encode(buffer.toString());
-    final fileHash = sha256.convert(bytes).toString();
 
     final appDir = await _appDirectoryProvider();
     final booksDir = Directory(p.join(appDir.path, 'books'));
@@ -382,14 +400,15 @@ class BookService {
     await File(destPath).writeAsBytes(bytes, flush: true);
 
     try {
-      final existing = existingBookId == null
-          ? null
-          : await _bookDao.getBookById(existingBookId);
       final chapterFactories = _chapterFactoriesFor(
         normalizedChapters,
         format: 'txt',
       );
-      if (existing != null) {
+      if (existingBookId != null) {
+        final existing = await _bookDao.getBookById(existingBookId);
+        if (existing == null) {
+          throw const BookDeletedDuringUpdateException('书籍在同步期间已被删除');
+        }
         await _replaceChapters(
           existing.id,
           BooksCompanion(
@@ -401,15 +420,20 @@ class BookService {
           ),
           normalizedChapters,
           chapterFactories,
+          recalculatePercentage: true,
         );
         await _deleteFileBestEffort(existing.filePath);
-        return (await _bookDao.getBookById(existing.id))!;
+        final updated = await _bookDao.getBookById(existing.id);
+        if (updated == null) {
+          throw const BookDeletedDuringUpdateException('书籍在同步期间已被删除');
+        }
+        return updated;
       }
 
       final bookId = await _bookDao.insertBookWithChapters(
         BooksCompanion(
           title: Value(trimmedTitle),
-          author: Value(author),
+          author: Value(safeAuthor),
           description: Value(description),
           filePath: Value(destPath),
           format: const Value('txt'),
@@ -434,8 +458,9 @@ class BookService {
     int bookId,
     BooksCompanion bookChanges,
     List<ParsedChapter> parsedChapters,
-    List<ChaptersCompanion Function(int bookId)> chapterFactories,
-  ) async {
+    List<ChaptersCompanion Function(int bookId)> chapterFactories, {
+    bool recalculatePercentage = false,
+  }) async {
     final oldChapters = await _bookDao.getChapterSummariesForBook(bookId);
     final oldIndexById = {
       for (var index = 0; index < oldChapters.length; index++)
@@ -457,6 +482,7 @@ class BookService {
     int lengthOf(int chapterId) => contents[chapterId]?.length ?? 0;
 
     final moves = <_ChapterMove>[];
+    final totalNewChapters = parsedChapters.length;
     final progressChapter = oldIndexById[progress?.chapterId];
     if (progress != null && progressChapter != null) {
       final length = lengthOf(progress.chapterId!);
@@ -468,13 +494,23 @@ class BookService {
             start: (ratio * length).round(),
             approximate: true,
           ),
-          (chapterId, moved, newLength) => _bookDao.moveProgress(
-            bookId,
-            chapterId,
-            length == 0 || newLength == 0
-                ? progress.positionInChapter
-                : moved.start / newLength,
-          ),
+          (chapterId, moved, newLength) {
+            final nextPos = (length == 0 || newLength == 0
+                    ? progress.positionInChapter
+                    : moved.start / newLength)
+                .clamp(0.0, 1.0);
+            final nextPercentage =
+                !recalculatePercentage || totalNewChapters <= 0
+                    ? null
+                    : ((moved.chapterIndex + nextPos) / totalNewChapters)
+                        .clamp(0.0, 1.0);
+            return _bookDao.moveProgress(
+              bookId,
+              chapterId,
+              nextPos,
+              percentage: nextPercentage,
+            );
+          },
         ),
       );
     }
@@ -497,9 +533,10 @@ class BookService {
               note.id,
               chapterId,
               positionStart: Value(
-                length == 0 || newLength == 0
-                    ? start
-                    : (moved.start / newLength * 10000).round(),
+                (length == 0 || newLength == 0
+                        ? (start ?? 0)
+                        : (moved.start / newLength * 10000).round())
+                    .clamp(0, 10000),
               ),
             ),
           ),
@@ -845,3 +882,45 @@ List<String> _findSupportedBookFiles(String directoryPath) {
   paths.sort();
   return paths;
 }
+
+class BookDeletedDuringUpdateException implements Exception {
+  final String message;
+
+  const BookDeletedDuringUpdateException(this.message);
+
+  @override
+  String toString() => message;
+}
+
+/// 按 UTF-16 码元上限截断字符串，避免拆断代理对（emoji / 罕见汉字）。
+String _truncateSafe(String input, int maxCodeUnits) {
+  if (input.length <= maxCodeUnits) return input;
+  var end = maxCodeUnits;
+  // 若截断点正好落在高代理（0xD800..0xDBFF）后，回退一位。
+  if (end > 0) {
+    final lastUnit = input.codeUnitAt(end - 1);
+    if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+      end--;
+    }
+  }
+  return input.substring(0, end);
+}
+
+({List<int> bytes, String fileHash}) _serializeAndHashChapters(
+  List<({String title, String content})> chapters,
+) {
+  final buffer = StringBuffer();
+  for (var i = 0; i < chapters.length; i++) {
+    if (i > 0) buffer.write('\n\n');
+    final chapter = chapters[i];
+    buffer.writeln(chapter.title);
+    if (chapter.content.isNotEmpty) {
+      buffer.writeln();
+      buffer.write(chapter.content);
+    }
+  }
+  final bytes = utf8.encode(buffer.toString());
+  final fileHash = sha256.convert(bytes).toString();
+  return (bytes: bytes, fileHash: fileHash);
+}
+

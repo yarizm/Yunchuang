@@ -40,9 +40,10 @@ List<ChapterPosition?> relocateChapterPositions({
   required List<ChapterPosition> positions,
 }) {
   if (newChapters.isEmpty) return List.filled(positions.length, null);
-  // 章节划分没变：同一个文件按同样的规则切，或者 PDF 的页。原样对上，
-  // 正文没缓存（PDF）也不用找。
-  if (_sameTitles(oldChapters, newChapters)) {
+  // 章节划分和相关正文都没变：同一个文件按同样的规则切，或者 PDF 的页。
+  // 原样对上，正文没缓存（PDF）也不用找；若某章正文被改过（如在线书源修订），
+  // 则不能跳过文本锚点重定位。
+  if (_unchangedChaptersForPositions(oldChapters, newChapters, positions)) {
     return [
       for (final position in positions)
         position.chapterIndex < newChapters.length ? position : null,
@@ -55,13 +56,19 @@ List<ChapterPosition?> relocateChapterPositions({
   ];
 }
 
-bool _sameTitles(
+bool _unchangedChaptersForPositions(
   List<RelocatableChapter> oldChapters,
   List<RelocatableChapter> newChapters,
+  List<ChapterPosition> positions,
 ) {
   if (oldChapters.length != newChapters.length) return false;
   for (var index = 0; index < oldChapters.length; index++) {
     if (oldChapters[index].title != newChapters[index].title) return false;
+  }
+  for (final position in positions) {
+    final index = position.chapterIndex;
+    if (index < 0 || index >= oldChapters.length) return false;
+    if (oldChapters[index].content != newChapters[index].content) return false;
   }
   return true;
 }

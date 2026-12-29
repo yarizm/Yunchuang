@@ -29,9 +29,9 @@ class _StubAdapter implements HttpClientAdapter {
 
 void main() {
   group('SilverBulletConfig', () {
-    test('规范化站点地址并正确编码中文路径', () {
+    test('规范化站点地址（小写主机、去默认端口与查询参数）并正确编码中文路径', () {
       const config = SilverBulletConfig(
-        baseUrl: ' notes.example.com/.fs/ ',
+        baseUrl: ' Notes.Example.COM:443/.fs/?foo=1#top ',
         token: 'secret-token',
       );
       expect(config.isComplete, isTrue);
@@ -45,17 +45,21 @@ void main() {
       );
     });
 
-    test('保留显式 http 协议', () {
-      const config = SilverBulletConfig(
+    test('保留显式 http 协议并拒绝非法地址', () {
+      const local = SilverBulletConfig(
         baseUrl: 'http://127.0.0.1:3000/',
         token: 'tok',
       );
-      expect(config.normalizedBaseUrl, 'http://127.0.0.1:3000');
+      expect(local.normalizedBaseUrl, 'http://127.0.0.1:3000');
+
+      const broken = SilverBulletConfig(baseUrl: 'https://', token: 'tok');
+      expect(broken.normalizedBaseUrl, isEmpty);
+      expect(broken.isComplete, isFalse);
     });
   });
 
   group('groupSilverBulletBooks & 自然排序', () {
-    test('忽略系统目录与根目录文件，按目录分组并自然排序章节', () {
+    test('忽略系统目录与根目录文件，去重规范化路径并按自然序排章', () {
       final books = SilverBulletService.groupSilverBulletBooks(const [
         SilverBulletFileEntry(name: 'index.md', lastModified: 1, size: 10),
         SilverBulletFileEntry(
@@ -84,9 +88,14 @@ void main() {
           size: 1800,
         ),
         SilverBulletFileEntry(
-          name: '夏莉尔番外/2 第二章 六个铜子.md',
+          name: '/夏莉尔番外/2 第二章 六个铜子.md',
           lastModified: 200,
           size: 1200,
+        ),
+        SilverBulletFileEntry(
+          name: '夏莉尔番外/2 第二章 六个铜子.md',
+          lastModified: 205,
+          size: 1205,
         ),
         SilverBulletFileEntry(
           name: '夏莉尔番外/1 第一章 两个影子.md',
@@ -111,13 +120,29 @@ void main() {
         ],
       );
     });
+
+    test('超长数字段与子目录路径排序满足严格传递性', () {
+      const a = 'book/2.md';
+      const b = 'book/10.md';
+      const c = 'book/100000000000000000000.md';
+      expect(compareNaturalPath(a, b), lessThan(0));
+      expect(compareNaturalPath(b, c), lessThan(0));
+      expect(compareNaturalPath(a, c), lessThan(0));
+
+      expect(
+        compareNaturalPath('book/a/01.md', 'book/a-b/01.md'),
+        lessThan(0),
+      );
+    });
   });
 
   group('parseSilverBulletMarkdownChapter', () {
-    test('提取一级标题并清理场景分隔线与行内标记', () {
+    test('提取一级标题并清理场景分隔线、图片与行内标记', () {
       const raw = '\uFEFF---\ntags: novel\n---\n\n'
-          '# 第一章  两个影子\n\n'
-          '上个礼拜，**旧石渠**出了怪事。\n\n'
+          '# 第一章  **两个影子**\n\n'
+          '上个礼拜，**旧石渠**出了怪事，变量 foo__bar__baz 保持原样。\n\n'
+          '![插图说明](img.png)\n'
+          '![[embed.png]]\n\n'
           '*  *  *\n\n'
           '参见 [[藏书塔与管理者的故事/01 第一章 长桌|长桌]] 与 [注释](https://example.com)。\n';
 
@@ -128,22 +153,49 @@ void main() {
       );
 
       expect(chapter.title, '第一章 两个影子');
-      expect(chapter.content.startsWith('上个礼拜，旧石渠出了怪事。'), isTrue);
+      expect(
+        chapter.content.startsWith(
+          '上个礼拜，旧石渠出了怪事，变量 foo__bar__baz 保持原样。',
+        ),
+        isTrue,
+      );
+      expect(chapter.content, contains('插图说明'));
+      expect(chapter.content, isNot(contains('!插图说明')));
+      expect(chapter.content, isNot(contains('embed.png')));
       expect(chapter.content, contains('\n***\n'));
       expect(chapter.content, contains('参见 长桌 与 注释。'));
       expect(chapter.content, isNot(contains('# 第一章')));
     });
 
-    test('缺少一级标题时从文件名去除序号前缀作为章名', () {
+    test('正文以 --- 分隔线起头时不被误当成 YAML frontmatter 删掉', () {
+      const raw = '---\n\n第一段真正的小说正文。\n\n---\n\n第二段小说正文。';
       final chapter = parseSilverBulletMarkdownChapter(
+        raw,
+        remotePath: '新书/01 第一章 序幕.md',
+        sortOrder: 0,
+      );
+
+      expect(chapter.title, '第一章 序幕');
+      expect(chapter.content, contains('第一段真正的小说正文。'));
+      expect(chapter.content, contains('第二段小说正文。'));
+    });
+
+    test('保留含 # 的标题（如 C#）并在缺少一级标题时回退文件名', () {
+      final csharp = parseSilverBulletMarkdownChapter(
+        '# C#\n\n正文。',
+        remotePath: '笔记/01.md',
+        sortOrder: 0,
+      );
+      expect(csharp.title, 'C#');
+
+      final fallback = parseSilverBulletMarkdownChapter(
         '正文第一段。',
         remotePath: '新书/03 第三章 看家.md',
         sortOrder: 2,
       );
-
-      expect(chapter.title, '第三章 看家');
-      expect(chapter.content, '正文第一段。');
-      expect(chapter.sortOrder, 2);
+      expect(fallback.title, '第三章 看家');
+      expect(fallback.content, '正文第一段。');
+      expect(fallback.sortOrder, 2);
     });
   });
 
@@ -197,14 +249,14 @@ void main() {
       expect(adapter.requests.first.headers['X-Sync-Mode'], 'true');
     });
 
-    test('重定向到 /.auth 或返回 HTML 登录页时给出明确认证错误', () async {
+    test('重定向到 /.auth 或返回小写 <!doctype html> 登录页时给出明确认证错误', () async {
       final redirectDio = Dio()
         ..httpClientAdapter = _StubAdapter(
           (_) => ResponseBody.fromString(
             '',
             302,
             headers: {
-              'location': ['/.auth'],
+              'location': ['/.AUTH'],
             },
           ),
         );
@@ -223,16 +275,16 @@ void main() {
       final htmlDio = Dio()
         ..httpClientAdapter = _StubAdapter(
           (_) => ResponseBody.fromString(
-            '<!DOCTYPE html><html><title>Login</title></html>',
+            '<!doctype html><html><title>Login</title></html>',
             200,
             headers: {
-              Headers.contentTypeHeader: ['text/html; charset=utf-8'],
+              Headers.contentTypeHeader: ['text/plain; charset=utf-8'],
             },
           ),
         );
       final service2 = SilverBulletService(htmlDio);
       await expectLater(
-        () => service2.listRemoteBooks(config),
+        () => service2.readFile(config, '小说甲/01.md'),
         throwsA(
           isA<SilverBulletException>().having(
             (e) => e.message,

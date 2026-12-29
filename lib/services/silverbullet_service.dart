@@ -22,18 +22,34 @@ class SilverBulletConfig {
   bool get isComplete =>
       normalizedBaseUrl.isNotEmpty && token.trim().isNotEmpty;
 
-  /// 规范化后的站点根地址（无尾斜杠，自动补全协议并去除误贴的 `/.fs`）。
+  /// 规范化后的站点根地址：
+  /// - 自动补全 `https://`；
+  /// - 统一小写 scheme 与 host，去掉默认端口（80/443）；
+  /// - 剥离查询参数、锚点、尾斜杠以及误贴的 `/.fs`；
+  /// - 非法地址返回空串。
   String get normalizedBaseUrl {
-    var value = baseUrl.trim();
-    if (value.isEmpty) return '';
-    if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(value)) {
-      value = 'https://$value';
+    var raw = baseUrl.trim();
+    if (raw.isEmpty) return '';
+    if (!RegExp(r'^https?://', caseSensitive: false).hasMatch(raw)) {
+      raw = 'https://$raw';
     }
-    value = value.replaceAll(RegExp(r'/+$'), '');
-    if (value.toLowerCase().endsWith('/.fs')) {
-      value = value.substring(0, value.length - 4);
+    final uri = Uri.tryParse(raw);
+    if (uri == null || !uri.hasScheme || uri.host.isEmpty) return '';
+    final scheme = uri.scheme.toLowerCase();
+    if (scheme != 'http' && scheme != 'https') return '';
+    final host = uri.host.toLowerCase();
+    final isDefaultPort = (scheme == 'http' && uri.port == 80) ||
+        (scheme == 'https' && uri.port == 443);
+    final portPart =
+        uri.hasPort && !isDefaultPort ? ':${uri.port}' : '';
+
+    var path = uri.path.replaceAll(RegExp(r'/+$'), '');
+    if (path.toLowerCase().endsWith('/.fs')) {
+      path = path.substring(0, path.length - 4);
     }
-    return value.replaceAll(RegExp(r'/+$'), '');
+    path = path.replaceAll(RegExp(r'/+$'), '');
+
+    return '$scheme://$host$portPart$path';
   }
 
   /// 文件列表接口地址：`{baseUrl}/.fs`。
@@ -131,7 +147,14 @@ class SilverBulletException implements Exception {
   final String message;
   final int? statusCode;
 
-  const SilverBulletException(this.message, {this.statusCode});
+  /// 是否属于认证或网络连通性错误（整站同步时应立即中止而非继续尝试后续书籍）。
+  final bool isFatalForBatch;
+
+  const SilverBulletException(
+    this.message, {
+    this.statusCode,
+    this.isFatalForBatch = false,
+  });
 
   @override
   String toString() => message;
@@ -181,12 +204,14 @@ class SilverBulletService {
       } on FormatException {
         throw const SilverBulletException(
           '站点返回的不是有效的 SilverBullet 文件列表，请检查地址与令牌',
+          isFatalForBatch: true,
         );
       }
 
       if (decoded is! List) {
         throw const SilverBulletException(
           '站点返回格式异常，请确认目标为 SilverBullet 站点',
+          isFatalForBatch: true,
         );
       }
 
@@ -238,11 +263,11 @@ class SilverBulletService {
     }
   }
 
-  /// 将 `/.fs` 文件列表分组为书籍列表。纯函数，便于单元测试。
+  /// 将 `/.fs` 文件列表分组为书籍列表（去重规范化路径）。纯函数，便于单元测试。
   static List<SilverBulletRemoteBook> groupSilverBulletBooks(
     List<SilverBulletFileEntry> entries,
   ) {
-    final grouped = <String, List<SilverBulletFileEntry>>{};
+    final grouped = <String, Map<String, SilverBulletFileEntry>>{};
     for (final entry in entries) {
       final normalized = entry.name.replaceAll('\\', '/').replaceAll(
             RegExp(r'^/+'),
@@ -263,19 +288,19 @@ class SilverBulletService {
       // 忽略任何中间隐藏段（如 .trash）
       if (segments.any((s) => s.isEmpty || s.startsWith('.'))) continue;
 
-      grouped.putIfAbsent(topFolder, () => <SilverBulletFileEntry>[]).add(
-            SilverBulletFileEntry(
-              name: normalized,
-              lastModified: entry.lastModified,
-              size: entry.size,
-              contentType: entry.contentType,
-            ),
-          );
+      final bookMap =
+          grouped.putIfAbsent(topFolder, () => <String, SilverBulletFileEntry>{});
+      bookMap[normalized] = SilverBulletFileEntry(
+        name: normalized,
+        lastModified: entry.lastModified,
+        size: entry.size,
+        contentType: entry.contentType,
+      );
     }
 
     final books = <SilverBulletRemoteBook>[];
     for (final entry in grouped.entries) {
-      final chapters = List<SilverBulletFileEntry>.from(entry.value)
+      final chapters = entry.value.values.toList()
         ..sort((a, b) => compareNaturalPath(a.name, b.name));
       books.add(
         SilverBulletRemoteBook(
@@ -290,15 +315,23 @@ class SilverBulletService {
   }
 
   void _ensureConfigured(SilverBulletConfig config) {
+    if (config.baseUrl.trim().isEmpty) {
+      throw const SilverBulletException(
+        '请先填写目标站点地址',
+        isFatalForBatch: true,
+      );
+    }
     if (config.normalizedBaseUrl.isEmpty) {
-      throw const SilverBulletException('请先填写目标站点地址');
+      throw const SilverBulletException(
+        '站点地址格式不正确',
+        isFatalForBatch: true,
+      );
     }
     if (config.token.trim().isEmpty) {
-      throw const SilverBulletException('请先填写访问令牌');
-    }
-    final uri = Uri.tryParse(config.normalizedBaseUrl);
-    if (uri == null || !uri.hasScheme || uri.host.isEmpty) {
-      throw const SilverBulletException('站点地址格式不正确');
+      throw const SilverBulletException(
+        '请先填写访问令牌',
+        isFatalForBatch: true,
+      );
     }
   }
 
@@ -321,27 +354,33 @@ class SilverBulletService {
   void _ensureNotAuthHtml(Response<dynamic> response) {
     final status = response.statusCode ?? 0;
     if (status >= 300 && status < 400) {
-      final location = response.headers.value('location') ?? '';
+      final location = (response.headers.value('location') ?? '').toLowerCase();
       if (location.contains('.auth') || location.contains('login')) {
         throw SilverBulletException(
           '认证失败，请检查访问令牌是否正确',
           statusCode: status,
+          isFatalForBatch: true,
         );
       }
       throw SilverBulletException(
         '站点发生了重定向（HTTP $status），请确认填写的是最终站点地址',
         statusCode: status,
+        isFatalForBatch: true,
       );
     }
     final contentType =
         (response.headers.value(Headers.contentTypeHeader) ?? '').toLowerCase();
     final bodyText = response.data is String ? response.data as String : '';
+    final head = bodyText.trimLeft();
+    final lowerHead =
+        (head.length > 32 ? head.substring(0, 32) : head).toLowerCase();
     if (contentType.contains('text/html') ||
-        bodyText.trimLeft().startsWith('<!DOCTYPE html') ||
-        bodyText.trimLeft().startsWith('<html')) {
+        lowerHead.startsWith('<!doctype html') ||
+        lowerHead.startsWith('<html')) {
       throw SilverBulletException(
         '站点返回了登录页而非数据接口，请检查站点地址与访问令牌',
         statusCode: status,
+        isFatalForBatch: true,
       );
     }
   }
@@ -349,7 +388,11 @@ class SilverBulletService {
   SilverBulletException _translateError(DioException error, String prefix) {
     final status = error.response?.statusCode;
     if (status == 401 || status == 403) {
-      return SilverBulletException('认证失败，请检查访问令牌', statusCode: status);
+      return SilverBulletException(
+        '认证失败，请检查访问令牌',
+        statusCode: status,
+        isFatalForBatch: true,
+      );
     }
     if (status == 404) {
       return SilverBulletException('目标资源不存在（HTTP 404）', statusCode: status);
@@ -357,12 +400,17 @@ class SilverBulletService {
     if (error.type == DioExceptionType.connectionTimeout ||
         error.type == DioExceptionType.receiveTimeout ||
         error.type == DioExceptionType.sendTimeout) {
-      return SilverBulletException('$prefix：连接超时', statusCode: status);
+      return SilverBulletException(
+        '$prefix：连接超时',
+        statusCode: status,
+        isFatalForBatch: true,
+      );
     }
     if (error.type == DioExceptionType.connectionError) {
       return SilverBulletException(
         '$prefix：无法连接到站点，请检查网络与地址',
         statusCode: status,
+        isFatalForBatch: true,
       );
     }
     final detail = status != null ? 'HTTP $status' : (error.message ?? '$error');
@@ -370,8 +418,20 @@ class SilverBulletService {
   }
 }
 
-/// 自然排序：把连续数字当作整数比较（如 `2` < `10`、`01 第一章` < `02 第二章`）。
+/// 逐段自然排序：先按路径段（`/`）拆分，每段内把连续数字按数值大小比较（支持任意位数，
+/// 不会因超过 64 位整数上限破坏传递性）。
 int compareNaturalPath(String a, String b) {
+  final segsA = a.split('/');
+  final segsB = b.split('/');
+  final minSegs = segsA.length < segsB.length ? segsA.length : segsB.length;
+  for (var i = 0; i < minSegs; i++) {
+    final cmp = _compareNaturalSegment(segsA[i], segsB[i]);
+    if (cmp != 0) return cmp;
+  }
+  return segsA.length.compareTo(segsB.length);
+}
+
+int _compareNaturalSegment(String a, String b) {
   final tokensA = _tokenizeNatural(a);
   final tokensB = _tokenizeNatural(b);
   final minLen =
@@ -380,14 +440,11 @@ int compareNaturalPath(String a, String b) {
     final ta = tokensA[i];
     final tb = tokensB[i];
     if (ta == tb) continue;
-    final na = int.tryParse(ta);
-    final nb = int.tryParse(tb);
-    if (na != null && nb != null) {
-      final cmp = na.compareTo(nb);
+    final aIsDigits = _isAllAsciiDigits(ta);
+    final bIsDigits = _isAllAsciiDigits(tb);
+    if (aIsDigits && bIsDigits) {
+      final cmp = _compareDecimalStrings(ta, tb);
       if (cmp != 0) return cmp;
-      // 数值相等时再比文本长度（如 "01" vs "1"）保证全序
-      final lenCmp = ta.length.compareTo(tb.length);
-      if (lenCmp != 0) return lenCmp;
       continue;
     }
     final cmp = ta.toLowerCase().compareTo(tb.toLowerCase());
@@ -398,32 +455,107 @@ int compareNaturalPath(String a, String b) {
   return tokensA.length.compareTo(tokensB.length);
 }
 
-final _naturalTokenPattern = RegExp(r'\d+|\D+');
+bool _isAllAsciiDigits(String s) {
+  if (s.isEmpty) return false;
+  for (var i = 0; i < s.length; i++) {
+    final c = s.codeUnitAt(i);
+    if (c < 0x30 || c > 0x39) return false;
+  }
+  return true;
+}
+
+int _compareDecimalStrings(String a, String b) {
+  final strippedA = a.replaceFirst(RegExp(r'^0+'), '');
+  final strippedB = b.replaceFirst(RegExp(r'^0+'), '');
+  final lenCmp = strippedA.length.compareTo(strippedB.length);
+  if (lenCmp != 0) return lenCmp;
+  final valCmp = strippedA.compareTo(strippedB);
+  if (valCmp != 0) return valCmp;
+  // 数值相等时按原字符串长度区分（如 "01" vs "1"），确保严格全序
+  return a.length.compareTo(b.length);
+}
+
+final _naturalTokenPattern = RegExp(r'[0-9]+|[^0-9]+');
 
 List<String> _tokenizeNatural(String input) =>
     _naturalTokenPattern.allMatches(input).map((m) => m.group(0)!).toList();
 
-final _frontmatterPattern = RegExp(
-  r'^---\n[\s\S]*?\n---(?:\n|$)',
-);
-final _h1LinePattern = RegExp(r'^#\s+(.+?)\s*#*\s*$');
+final _yamlKeyLinePattern = RegExp(r'^[A-Za-z0-9_.\-$]+\s*:');
+final _yamlContinuationLinePattern = RegExp(r'^(?:\s+.*|-\s+.*|#.*)?$');
+final _h1LinePattern = RegExp(r'^#\s+(.+?)(?:\s+#+)?\s*$');
 final _headingPrefixPattern = RegExp(r'^#{1,6}\s+');
 final _thematicBreakPattern = RegExp(
   r'^\s*(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})\s*$',
 );
 final _leadingIndexPrefixPattern = RegExp(r'^\d{1,5}[\s._\-—、:：]+(.+)$');
+final _wikiEmbedPattern = RegExp(r'!\[\[([^\]|]+)(?:\|([^\]]+))?\]\]');
 final _wikiLinkPattern = RegExp(r'\[\[([^\]|]+)(?:\|([^\]]+))?\]\]');
-final _mdLinkPattern = RegExp(r'\[([^\]]+)\]\([^)]+\)');
+final _mdImagePattern = RegExp(r'!\[([^\]]*)\]\([^)\n]*\)');
+final _mdLinkPattern = RegExp(r'\[([^\]]+)\]\([^)\n]+\)');
 final _boldAsteriskPattern = RegExp(r'\*\*([^*\n]+)\*\*');
-final _boldUnderscorePattern = RegExp(r'__([^_\n]+)__');
-final _inlineCodePattern = RegExp(r'`([^`\n]+)`');
+final _boldUnderscorePattern =
+    RegExp(r'(?<![A-Za-z0-9_])__([^_\n]+)__(?![A-Za-z0-9_])');
+final _inlineCodePattern = RegExp(r'`+([^`\n]+)`+');
 final _multiBlankLinesPattern = RegExp(r'\n{3,}');
+
+/// 仅在文件开头确实是合法 YAML Frontmatter 时剥离，避免把以 `---` 分隔线起头的
+/// 小说正文误判为 Frontmatter 而静默删段。
+String _stripYamlFrontmatter(String text) {
+  final lines = text.split('\n');
+  if (lines.isEmpty || !RegExp(r'^---[ \t]*$').hasMatch(lines.first)) {
+    return text;
+  }
+  var closingIndex = -1;
+  var hasYamlKey = false;
+  for (var i = 1; i < lines.length; i++) {
+    final line = lines[i];
+    if (RegExp(r'^(?:---|\.\.\.)[ \t]*$').hasMatch(line)) {
+      closingIndex = i;
+      break;
+    }
+    if (_yamlKeyLinePattern.hasMatch(line)) {
+      hasYamlKey = true;
+      continue;
+    }
+    if (line.trim().isEmpty) continue;
+    if (_yamlContinuationLinePattern.hasMatch(line)) continue;
+    // 遇到非 YAML 行（例如中文正文段落），说明开头的 `---` 只是普通分隔线。
+    return text;
+  }
+  if (closingIndex < 0) return text;
+  // 允许空 frontmatter（`---\n---`）或包含至少一个 YAML key 的 frontmatter。
+  final isEmptyBlock = closingIndex == 1 ||
+      lines.sublist(1, closingIndex).every((l) => l.trim().isEmpty);
+  if (!hasYamlKey && !isEmptyBlock) return text;
+  return lines.sublist(closingIndex + 1).join('\n');
+}
+
+String _cleanInlineMarkdown(String line) {
+  var result = line;
+  result = result.replaceAllMapped(_wikiEmbedPattern, (match) {
+    final alias = match.group(2)?.trim();
+    return (alias != null && alias.isNotEmpty) ? alias : '';
+  });
+  result = result.replaceAllMapped(_wikiLinkPattern, (match) {
+    final alias = match.group(2)?.trim();
+    if (alias != null && alias.isNotEmpty) return alias;
+    final target = match.group(1)!.trim();
+    final slash = target.lastIndexOf('/');
+    return slash >= 0 ? target.substring(slash + 1) : target;
+  });
+  result = result.replaceAllMapped(_mdImagePattern, (m) => m.group(1)!.trim());
+  result = result.replaceAllMapped(_mdLinkPattern, (m) => m.group(1)!);
+  result = result.replaceAllMapped(_boldAsteriskPattern, (m) => m.group(1)!);
+  result = result.replaceAllMapped(_boldUnderscorePattern, (m) => m.group(1)!);
+  result = result.replaceAllMapped(_inlineCodePattern, (m) => m.group(1)!);
+  return result;
+}
 
 /// 将 SilverBullet 中的单章 Markdown 文本解析为阅读器使用的 [ParsedChapter]。
 ///
-/// - 自动去除可选 YAML Frontmatter；
-/// - 若首行非空文本为一级标题（`# 标题`），提取为章节标题并从正文中移除，避免阅读页标题重复；
-/// - 将 Markdown 场景分隔线（如 `*  *  *`）规范为 `***`，轻度清理常见行内标记并保留中文排版原貌。
+/// - 仅在开头符合 YAML 语法时剥离 Frontmatter，不误伤普通 `---` 分隔线；
+/// - 若首行非空文本为一级标题（`# 标题`，且长度合理），提取为章节标题并从正文移除；
+/// - 将 Markdown 场景分隔线（如 `*  *  *`）规范为 `***`，轻度清理行内标记并保留中文排版。
 ParsedChapter parseSilverBulletMarkdownChapter(
   String rawMarkdown, {
   required String remotePath,
@@ -434,7 +566,7 @@ ParsedChapter parseSilverBulletMarkdownChapter(
     text = text.substring(1);
   }
   text = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
-  text = text.replaceFirst(_frontmatterPattern, '');
+  text = _stripYamlFrontmatter(text);
 
   final lines = text.split('\n');
   String? extractedTitle;
@@ -445,8 +577,13 @@ ParsedChapter parseSilverBulletMarkdownChapter(
     if (trimmed.isEmpty) continue;
     final match = _h1LinePattern.firstMatch(trimmed);
     if (match != null) {
-      extractedTitle = match.group(1)!.trim().replaceAll(RegExp(r'\s+'), ' ');
-      bodyStartIndex = i + 1;
+      final candidate = _cleanInlineMarkdown(match.group(1)!)
+          .trim()
+          .replaceAll(RegExp(r'\s+'), ' ');
+      if (candidate.isNotEmpty && candidate.length <= 200) {
+        extractedTitle = candidate;
+        bodyStartIndex = i + 1;
+      }
     }
     break;
   }
@@ -463,17 +600,7 @@ ParsedChapter parseSilverBulletMarkdownChapter(
       continue;
     }
     line = line.replaceFirst(_headingPrefixPattern, '');
-    line = line.replaceAllMapped(_wikiLinkPattern, (match) {
-      final alias = match.group(2)?.trim();
-      if (alias != null && alias.isNotEmpty) return alias;
-      final target = match.group(1)!.trim();
-      final slash = target.lastIndexOf('/');
-      return slash >= 0 ? target.substring(slash + 1) : target;
-    });
-    line = line.replaceAllMapped(_mdLinkPattern, (m) => m.group(1)!);
-    line = line.replaceAllMapped(_boldAsteriskPattern, (m) => m.group(1)!);
-    line = line.replaceAllMapped(_boldUnderscorePattern, (m) => m.group(1)!);
-    line = line.replaceAllMapped(_inlineCodePattern, (m) => m.group(1)!);
+    line = _cleanInlineMarkdown(line);
     cleanedLines.add(line);
   }
 
