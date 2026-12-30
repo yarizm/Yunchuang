@@ -2,6 +2,8 @@ name: CI
 
 on:
   push:
+    tags-ignore:
+      - 'v*'
   pull_request:
 
 # Flutter 版本必须钉死，不能用浮动的 channel: stable。

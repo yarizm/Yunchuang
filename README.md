@@ -141,14 +141,35 @@ dart run build_runner build
 ```
 
 <details>
-<summary><b>Android Release 签名</b></summary>
+<summary><b>Android Release 签名与自动发版</b></summary>
 
 <br>
 
-复制 `android/key.properties.example` 为 `android/key.properties`，填写 keystore 信息后执行：
+本地打包时，复制 `android/key.properties.example` 为 `android/key.properties`，填写 keystore 信息后执行：
 
 ```bash
 flutter build apk --release
+```
+
+GitHub Actions 已配置自动发版流水线（`.github/workflows/release.yml`）：推送 `v*` 标签（或在 Actions 页面手动触发 `Release`）后，会自动校验 `pubspec.yaml` 版本号与测试，并行构建签名版 `yunchuang-<版本>-android-arm64-v8a.apk` 和 `yunchuang-<版本>-windows-x64.zip`，并附带 `SHA256SUMS.txt` 发布到 GitHub Releases。
+
+首次使用前需在仓库 **Settings → Secrets and variables → Actions** 配置 4 个 Android 签名 Secrets：
+
+| Secret | 说明 |
+| :--- | :--- |
+| `ANDROID_KEYSTORE_BASE64` | release keystore 文件的 Base64 编码 |
+| `ANDROID_KEYSTORE_PASSWORD` | `storePassword` |
+| `ANDROID_KEY_ALIAS` | `keyAlias` |
+| `ANDROID_KEY_PASSWORD` | `keyPassword` |
+
+在已配置好本地 `android/key.properties` 且登录 `gh` CLI 的 Windows 开发机上，可一键完成配置与发版：
+
+```powershell
+# 首次一次性上传 4 个 Android 签名 Secrets
+.\tool\setup_release_secrets.ps1
+
+# 升级版本号、提交、打 tag 并推送触发自动发版
+.\tool\release.ps1 1.3.0 -Push
 ```
 
 </details>

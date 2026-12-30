@@ -1,0 +1,350 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要发布的 tag（例如 v1.2.0）'
+        required: true
+        type: string
+      draft:
+        description: '仅创建草稿 Release（不立即公开）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.event.inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+# 与 ci.yml 保持同一个 Flutter 钉死版本，确保 drift_dev / sqlite3 生成与校验一致。
+env:
+  FLUTTER_VERSION: 3.44.2
+
+jobs:
+  validate:
+    name: 校验版本与测试
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      version: ${{ steps.meta.outputs.version }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+    steps:
+      - name: 检出目标 tag
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/tags/{0}', inputs.tag) || github.ref }}
+
+      - name: 校验 tag 与 pubspec.yaml 版本号一致
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-.][0-9A-Za-z.]+)?$ ]]; then
+            echo "::error::tag 格式无效：${TAG}（期望类似 v1.2.0 或 v1.3.0-beta.1）"
+            exit 1
+          fi
+
+          PUBSPEC_VERSION="$(sed -nE 's/^version:[[:space:]]*([^+[:space:]]+).*/\1/p' pubspec.yaml | head -n 1)"
+          if [ -z "$PUBSPEC_VERSION" ]; then
+            echo "::error::无法从 pubspec.yaml 解析 version 字段"
+            exit 1
+          fi
+
+          EXPECTED_TAG="v${PUBSPEC_VERSION}"
+          if [ "$TAG" != "$EXPECTED_TAG" ]; then
+            echo "::error::tag (${TAG}) 与 pubspec.yaml 版本 (${EXPECTED_TAG}) 不一致，请先更新 pubspec.yaml 再打 tag。"
+            exit 1
+          fi
+
+          PRERELEASE="false"
+          if [[ "$PUBSPEC_VERSION" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${PUBSPEC_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "已验证发布版本：${TAG}（pubspec.yaml: ${PUBSPEC_VERSION}，prerelease: ${PRERELEASE}）"
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      - name: Verify generated code is up to date
+        run: |
+          dart run build_runner build --delete-conflicting-outputs
+          git diff --exit-code -- '*.g.dart'
+
+      - run: flutter analyze
+      - run: flutter test
+
+  build-android:
+    name: 构建 Android APK
+    needs: validate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.validate.outputs.tag }}
+
+      - name: 检查 Android 签名密钥配置
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          missing=()
+          [ -z "$ANDROID_KEYSTORE_BASE64" ] && missing+=("ANDROID_KEYSTORE_BASE64")
+          [ -z "$ANDROID_KEYSTORE_PASSWORD" ] && missing+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -z "$ANDROID_KEY_ALIAS" ] && missing+=("ANDROID_KEY_ALIAS")
+          [ -z "$ANDROID_KEY_PASSWORD" ] && missing+=("ANDROID_KEY_PASSWORD")
+          if [ "${#missing[@]}" -gt 0 ]; then
+            echo "::error::缺少 Android 签名 Secrets：${missing[*]}。为避免发布无法覆盖安装的 debug 签名包，请在仓库 Settings -> Secrets and variables -> Actions 中配置（或在本机运行 .\tool\setup_release_secrets.ps1 一键上传）。"
+            exit 1
+          fi
+
+      - name: 准备 Android 签名配置
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          KEYSTORE_PATH="${RUNNER_TEMP}/yunchuang-release.jks"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$KEYSTORE_PATH"
+          if [ ! -s "$KEYSTORE_PATH" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 解码后为空，请检查密钥内容。"
+            exit 1
+          fi
+          python3 - "$KEYSTORE_PATH" <<'PY'
+          import os, sys
+
+          def escape_prop(value: str) -> str:
+              return (
+                  value.replace("\\", "\\\\")
+                  .replace("\r", "\\r")
+                  .replace("\n", "\\n")
+              )
+
+          lines = [
+              f"storeFile={escape_prop(sys.argv[1])}",
+              f"storePassword={escape_prop(os.environ['ANDROID_KEYSTORE_PASSWORD'].rstrip(chr(13) + chr(10)))}",
+              f"keyAlias={escape_prop(os.environ['ANDROID_KEY_ALIAS'].rstrip(chr(13) + chr(10)))}",
+              f"keyPassword={escape_prop(os.environ['ANDROID_KEY_PASSWORD'].rstrip(chr(13) + chr(10)))}",
+          ]
+          with open("android/key.properties", "w", encoding="utf-8") as f:
+              f.write("\n".join(lines) + "\n")
+          PY
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      # 与 ci.yml 相同：对 Gradle 拉取 Maven 依赖的偶发网络抖动做退避重试。
+      - name: Build release APK (arm64-v8a)
+        run: |
+          attempts=3
+          for attempt in $(seq 1 $attempts); do
+            if flutter build apk --release --target-platform android-arm64; then
+              exit 0
+            fi
+            if [ "$attempt" -lt "$attempts" ]; then
+              wait=$((attempt * 30))
+              echo "::warning::release APK 构建第 ${attempt} 次失败，${wait}s 后重试"
+              sleep "$wait"
+            fi
+          done
+          echo "::error::release APK 构建连续 ${attempts} 次失败"
+          exit 1
+
+      - name: 校验 APK 签名并归档产物
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          APK="build/app/outputs/flutter-apk/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            echo "::error::未找到构建产物 ${APK}"
+            exit 1
+          fi
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          APKSIGNER="$(find "${SDK_ROOT}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
+          if [ -n "$APKSIGNER" ]; then
+            CERT_INFO="$("$APKSIGNER" verify --print-certs "$APK")"
+          else
+            CERT_INFO="$(keytool -printcert -jarfile "$APK")"
+          fi
+
+          if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
+            echo "::error::检测到 APK 使用了 Android Debug 签名，已中止发布。"
+            exit 1
+          fi
+
+          mkdir -p dist
+          OUT="dist/yunchuang-${VERSION}-android-arm64-v8a.apk"
+          cp "$APK" "$OUT"
+          ls -lh "$OUT"
+
+      - name: 清理临时签名文件
+        if: always()
+        run: |
+          rm -f android/key.properties "${RUNNER_TEMP}/yunchuang-release.jks"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: dist/*.apk
+          if-no-files-found: error
+
+  build-windows:
+    name: 构建 Windows x64 便携包
+    needs: validate
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.validate.outputs.tag }}
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          channel: stable
+          cache: true
+
+      - run: flutter config --enable-windows-desktop
+      - run: flutter pub get
+      - run: flutter build windows --release
+
+      - name: 打包 Windows x64 ZIP
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $releaseDir = 'build\windows\x64\runner\Release'
+          if (-not (Test-Path (Join-Path $releaseDir 'yunchuang.exe'))) {
+            throw "未找到构建产物 $releaseDir\yunchuang.exe"
+          }
+
+          # 附带 MSVC 运行时 DLL，确保未预装 VC++ Redistributable 的 Windows 也能解压即用。
+          foreach ($dll in @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')) {
+            $dest = Join-Path $releaseDir $dll
+            if (-not (Test-Path $dest)) {
+              $src = Join-Path "$env:SystemRoot\System32" $dll
+              if (Test-Path $src) {
+                Copy-Item $src $dest
+              }
+            }
+          }
+
+          New-Item -ItemType Directory -Force dist | Out-Null
+          $zipPath = "dist\yunchuang-$env:VERSION-windows-x64.zip"
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath $zipPath -CompressionLevel Optimal -Force
+          Get-Item $zipPath | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: dist/*.zip
+          if-no-files-found: error
+
+  publish:
+    name: 发布 GitHub Release
+    needs: [validate, build-android, build-windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: dist
+          merge-multiple: true
+
+      - name: 生成 SHA-256 校验文件
+        env:
+          VERSION: ${{ needs.validate.outputs.version }}
+        run: |
+          cd dist
+          sha256sum \
+            "yunchuang-${VERSION}-android-arm64-v8a.apk" \
+            "yunchuang-${VERSION}-windows-x64.zip" \
+            > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: 创建或更新 GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+          VERSION: ${{ needs.validate.outputs.version }}
+          PRERELEASE: ${{ needs.validate.outputs.prerelease }}
+          IS_DRAFT: ${{ github.event_name == 'workflow_dispatch' && inputs.draft || false }}
+        run: |
+          APK="dist/yunchuang-${VERSION}-android-arm64-v8a.apk"
+          ZIP="dist/yunchuang-${VERSION}-windows-x64.zip"
+          SUMS="dist/SHA256SUMS.txt"
+
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release ${TAG} 已存在，保留现有说明并上传/覆盖构建产物。"
+            gh release upload "$TAG" "$APK" "$ZIP" "$SUMS" --repo "$GITHUB_REPOSITORY" --clobber
+            exit 0
+          fi
+
+          GENERATED_NOTES="$(gh api "repos/${GITHUB_REPOSITORY}/releases/generate-notes" \
+            -f tag_name="$TAG" --jq .body 2>/dev/null || true)"
+
+          NOTES_FILE="${RUNNER_TEMP}/release-notes.md"
+          {
+            if [ -n "$GENERATED_NOTES" ]; then
+              printf '%s\n\n' "$GENERATED_NOTES"
+            fi
+            cat <<EOF
+          ## 下载
+
+          | 平台 | 文件 | 要求 |
+          |------|------|------|
+          | Android | \`yunchuang-${VERSION}-android-arm64-v8a.apk\` | 64 位 ARM 设备，Android 7.0+ |
+          | Windows | \`yunchuang-${VERSION}-windows-x64.zip\` | Windows 10+，解压后运行 \`yunchuang.exe\` |
+          | 校验和 | \`SHA256SUMS.txt\` | SHA-256 完整性校验 |
+
+          Android 包与之前的版本同一签名，可直接覆盖安装。
+          EOF
+          } > "$NOTES_FILE"
+
+          ARGS=(
+            "$TAG"
+            "$APK"
+            "$ZIP"
+            "$SUMS"
+            --repo "$GITHUB_REPOSITORY"
+            --title "芸窗 Yunchuang ${TAG}"
+            --notes-file "$NOTES_FILE"
+          )
+          if [ "$PRERELEASE" = "true" ]; then
+            ARGS+=(--prerelease)
+          fi
+          if [ "$IS_DRAFT" = "true" ]; then
+            ARGS+=(--draft)
+          fi
+
+          gh release create "${ARGS[@]}"
