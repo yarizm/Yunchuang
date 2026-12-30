@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:developer' as developer;
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -8,16 +9,19 @@ import '../../database/app_database.dart';
 import '../../database/daos/progress_dao.dart';
 import '../../models/html_text_document.dart';
 import '../../models/reader_locator.dart';
+import '../../models/text_cleanup_rule.dart';
 import '../../models/tts_highlight.dart';
 import '../../providers/ai/agent_models.dart';
 import '../../providers/ai/spoiler_protection_provider.dart';
 import '../../providers/book_provider.dart';
 import '../../providers/book_reading_settings_provider.dart';
+import '../../providers/book_source_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/note_provider.dart';
 import '../../providers/preferences_provider.dart';
 import '../../providers/reading_stats_provider.dart';
 import '../../providers/search_provider.dart';
+import '../../providers/text_cleanup_provider.dart';
 import '../../providers/translation_provider.dart';
 import '../../providers/webdav_provider.dart';
 import '../../models/reading_defaults.dart';
@@ -27,13 +31,16 @@ import '../../widgets/empty_state.dart';
 import '../../widgets/app_background.dart';
 import '../../widgets/glass_container.dart';
 import '../../services/reader_passage_search.dart';
+import '../../services/text_cleanup_service.dart';
 import '../../services/tts_media_session.dart';
 import '../../services/tts_playback_checkpoint_store.dart';
 import '../../services/tts_service.dart';
 import '../../services/translation_service.dart';
 import '../../services/vocabulary_service.dart';
+import '../../services/volume_key_service.dart';
 import '../../theme/glass_page_route.dart';
 import '../../theme/reader_theme.dart';
+import 'auto_scroll_bar.dart';
 import 'immersive_reader_shell.dart';
 import 'reader_toolbar.dart';
 import 'quick_settings_panel.dart';
@@ -60,6 +67,7 @@ import 'reader_scroll_controller.dart';
 import 'reader_search_sheet.dart';
 import 'reader_toc_sheet.dart';
 import 'reader_tts_coordinator.dart';
+import 'text_cleanup_sheet.dart';
 import 'txt_reader.dart';
 
 class ReaderPage extends ConsumerStatefulWidget {
@@ -81,7 +89,7 @@ class ReaderPage extends ConsumerStatefulWidget {
 }
 
 class _ReaderPageState extends ConsumerState<ReaderPage>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, SingleTickerProviderStateMixin {
   bool _loading = true;
   String? _error;
   bool _isBookmarked = false;
@@ -89,6 +97,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   bool _allowPop = false;
   int _chapterTransitionDirection = 1;
   final GlobalKey _nextChapterButtonKey = GlobalKey();
+  final GlobalKey _autoScrollBarKey = GlobalKey();
 
   final GlobalKey<PdfReaderState> _pdfReaderKey = GlobalKey();
   final PagedReaderController _pagedReaderController = PagedReaderController();
@@ -106,6 +115,29 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   late final ReaderChapterStore _chapterStore;
   late final ReaderTtsCoordinator _ttsCoordinator;
   late final ActiveReadingBookTracker _activeBookTracker;
+
+  StreamSubscription<VolumeKeyDirection>? _volumeKeySub;
+  bool _volumeKeyInterceptActive = false;
+  bool _appInForeground = true;
+
+  bool _autoScrollActive = false;
+  bool _autoScrollPaused = false;
+  Ticker? _autoScrollTicker;
+  Duration? _lastAutoScrollElapsed;
+  Timer? _autoScrollPagedTimer;
+  Timer? _autoScrollNextChapterTimer;
+
+  int _currentPagedPage = 0;
+  int _totalPagedPages = 0;
+  int _pagedChapterIndex = -1;
+
+  ({
+    int chapterIndex,
+    String raw,
+    List<TextCleanupRule> rules,
+    String displayContent,
+    String readableText,
+  })? _cleanedChapterCache;
 
   /// 全局的方向设置，退出阅读器时交还用。
   String _appOrientation = ReadingDefaults.preferredOrientation;
@@ -133,6 +165,18 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     super.initState();
     _activeBookTracker = ref.read(activeReadingBookTrackerProvider)
       ..enter(widget.bookId);
+    Future.microtask(() {
+      if (!mounted) return;
+      try {
+        unawaited(
+          ref
+              .read(bookSourceNewChapterBadgesProvider.notifier)
+              .clearForBook(widget.bookId),
+        );
+      } on UnimplementedError {
+        // 测试环境未注入 SharedPreferences 时静默忽略。
+      }
+    });
     _readerController = ref.read(readerControllerProvider(widget.bookId));
     _progressDao = ref.read(progressDaoProvider);
     _chapterStore = ReaderChapterStore(
@@ -170,11 +214,13 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       onShowTtsPanel: _showTtsPanel,
     )..attach();
     WidgetsBinding.instance.addObserver(this);
+    _volumeKeySub = VolumeKeyService.instance.events.listen(_handleVolumeKey);
     _controller.startReadingTimer();
     _applyReaderOrientation(ref.read(preferencesProvider));
     if (ref.read(preferencesProvider).keepScreenOn) {
       WakelockPlus.enable();
     }
+    _syncVolumeKeyInterception();
     _controller.onTick = (_) {
       _todaySecondsBuffer += 1;
       // 这里原本每个 tick 都 cancel 再重建定时器，等于 debounce：连续阅读时
@@ -423,6 +469,16 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _volumeKeySub?.cancel();
+    _volumeKeySub = null;
+    if (_volumeKeyInterceptActive) {
+      _volumeKeyInterceptActive = false;
+      unawaited(VolumeKeyService.instance.setEnabled(false));
+    }
+    _autoScrollTicker?.dispose();
+    _autoScrollTicker = null;
+    _autoScrollPagedTimer?.cancel();
+    _autoScrollNextChapterTimer?.cancel();
     _scrollDebounce?.cancel();
     _locatorHighlightTimer?.cancel();
     _controller.pauseReadingTimer();
@@ -460,6 +516,11 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached) {
+      _appInForeground = false;
+      _syncVolumeKeyInterception();
+      if (_autoScrollActive && !_autoScrollPaused) {
+        _setAutoScrollPaused(true);
+      }
       _controller.pauseReadingTimer();
       // 退到后台后进程随时可能被系统回收，缓冲里的秒数必须立刻落盘。
       _todaySecondsFlush?.cancel();
@@ -468,8 +529,296 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       _ttsCoordinator.onAppBackgrounded();
       unawaited(_saveProgress());
     } else if (state == AppLifecycleState.resumed) {
+      _appInForeground = true;
+      _syncVolumeKeyInterception();
       _controller.startReadingTimer();
     }
+  }
+
+  void _syncVolumeKeyInterception() {
+    if (!mounted) return;
+    final prefs = ref.read(preferencesProvider);
+    final tts = ref.read(ttsServiceProvider);
+    final shouldIntercept = _appInForeground &&
+        prefs.volumeKeyTurnPage &&
+        !tts.isPlaying &&
+        !tts.isPaused;
+    if (shouldIntercept == _volumeKeyInterceptActive) return;
+    _volumeKeyInterceptActive = shouldIntercept;
+    unawaited(VolumeKeyService.instance.setEnabled(shouldIntercept));
+  }
+
+  void _handleVolumeKey(VolumeKeyDirection direction) {
+    if (!mounted || _loading || _chapters.isEmpty) return;
+    final step = direction == VolumeKeyDirection.down ? 1 : -1;
+    if (_book?.format == 'pdf') {
+      final target =
+          (_controller.currentChapterIndex + step).clamp(0, _chapters.length - 1);
+      if (target != _controller.currentChapterIndex) {
+        _pdfReaderKey.currentState?.goToPage(target);
+      }
+      return;
+    }
+    if (_controller.readingMode == ReadingMode.page) {
+      _handleTapTurnPage(step);
+      return;
+    }
+    final sc = _scrollControllers[_controller.currentChapterIndex];
+    if (sc == null || !sc.hasClients) return;
+    final pos = sc.position;
+    final delta = pos.viewportDimension * 0.85;
+    if (step > 0) {
+      if (pos.pixels >= pos.maxScrollExtent - 2) {
+        if (_controller.currentChapterIndex < _chapters.length - 1) {
+          _goToNext();
+        }
+        return;
+      }
+      final target =
+          (pos.pixels + delta).clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      unawaited(
+        sc.animateTo(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    } else {
+      if (pos.pixels <= pos.minScrollExtent + 2) {
+        if (_controller.currentChapterIndex > 0) {
+          _goToPreviousAtEnd();
+        }
+        return;
+      }
+      final target =
+          (pos.pixels - delta).clamp(pos.minScrollExtent, pos.maxScrollExtent);
+      unawaited(
+        sc.animateTo(
+          target,
+          duration: const Duration(milliseconds: 220),
+          curve: Curves.easeOutCubic,
+        ),
+      );
+    }
+  }
+
+  void _toggleAutoScroll() {
+    if (_autoScrollActive) {
+      _stopAutoScroll();
+    } else {
+      _startAutoScroll();
+    }
+  }
+
+  void _startAutoScroll() {
+    if (_book?.format == 'pdf' || _chapters.isEmpty) return;
+    _controller.setToolbarVisible(false);
+    setState(() {
+      _autoScrollActive = true;
+      _autoScrollPaused = false;
+    });
+    WakelockPlus.enable();
+    _startAutoScrollEngine();
+  }
+
+  void _stopAutoScroll() {
+    _stopAutoScrollEngine();
+    if (_autoScrollActive && mounted) {
+      setState(() {
+        _autoScrollActive = false;
+        _autoScrollPaused = false;
+      });
+    } else {
+      _autoScrollActive = false;
+      _autoScrollPaused = false;
+    }
+    if (mounted && !ref.read(preferencesProvider).keepScreenOn) {
+      WakelockPlus.disable();
+    }
+  }
+
+  void _setAutoScrollPaused(bool paused) {
+    if (!_autoScrollActive || _autoScrollPaused == paused) return;
+    setState(() => _autoScrollPaused = paused);
+    if (paused) {
+      _stopAutoScrollEngine();
+    } else {
+      _startAutoScrollEngine();
+    }
+  }
+
+  void _startAutoScrollEngine() {
+    _stopAutoScrollEngine();
+    if (!_autoScrollActive || _autoScrollPaused) return;
+    if (_controller.readingMode == ReadingMode.page) {
+      _restartAutoScrollPagedTimer();
+      return;
+    }
+    _lastAutoScrollElapsed = null;
+    _autoScrollTicker ??= createTicker(_onAutoScrollTick);
+    if (!_autoScrollTicker!.isActive) {
+      _autoScrollTicker!.start();
+    }
+  }
+
+  void _stopAutoScrollEngine() {
+    _autoScrollTicker?.stop();
+    _lastAutoScrollElapsed = null;
+    _autoScrollPagedTimer?.cancel();
+    _autoScrollPagedTimer = null;
+    _autoScrollNextChapterTimer?.cancel();
+    _autoScrollNextChapterTimer = null;
+  }
+
+  void _restartAutoScrollPagedTimer() {
+    _autoScrollPagedTimer?.cancel();
+    if (!_autoScrollActive ||
+        _autoScrollPaused ||
+        _controller.readingMode != ReadingMode.page) {
+      return;
+    }
+    final speed = ref.read(preferencesProvider).autoScrollSpeed;
+    final seconds = ReaderAutoScrollBar.pagedIntervalSeconds(speed);
+    _autoScrollPagedTimer = Timer.periodic(Duration(seconds: seconds), (_) {
+      if (!mounted || !_autoScrollActive || _autoScrollPaused) return;
+      if (_controller.toolbarVisible) {
+        _setAutoScrollPaused(true);
+        return;
+      }
+      final atLastChapter =
+          _controller.currentChapterIndex >= _chapters.length - 1;
+      final atLastPage = _totalPagedPages > 0 &&
+          _currentPagedPage >= _totalPagedPages - 1;
+      if (atLastChapter && atLastPage) {
+        _stopAutoScroll();
+        return;
+      }
+      _pagedReaderController.turnNextPage();
+    });
+  }
+
+  void _onAutoScrollTick(Duration elapsed) {
+    if (!mounted || !_autoScrollActive || _autoScrollPaused) return;
+    if (_controller.toolbarVisible) {
+      _setAutoScrollPaused(true);
+      return;
+    }
+    final prev = _lastAutoScrollElapsed;
+    _lastAutoScrollElapsed = elapsed;
+    if (prev == null) return;
+    final dt = (elapsed - prev).inMicroseconds / 1e6;
+    if (dt <= 0 || dt > 0.25) return;
+
+    final sc = _scrollControllers[_controller.currentChapterIndex];
+    if (sc == null || !sc.hasClients) return;
+    final pos = sc.position;
+    if (pos.maxScrollExtent <= 0 || pos.pixels >= pos.maxScrollExtent - 0.5) {
+      if (_controller.currentChapterIndex < _chapters.length - 1) {
+        _autoScrollNextChapterTimer ??= Timer(
+          const Duration(milliseconds: 1200),
+          () {
+            _autoScrollNextChapterTimer = null;
+            if (!mounted || !_autoScrollActive || _autoScrollPaused) return;
+            _goToNext();
+          },
+        );
+      } else {
+        _stopAutoScroll();
+      }
+      return;
+    }
+    final speed = ref.read(preferencesProvider).autoScrollSpeed;
+    final next = (pos.pixels + speed * dt)
+        .clamp(pos.minScrollExtent, pos.maxScrollExtent);
+    sc.jumpTo(next);
+  }
+
+  ({String displayContent, String readableText}) _cleanedChapterAt(
+    int chapterIndex,
+    String rawContent,
+    List<TextCleanupRule> rules,
+  ) {
+    final isEpub = _book?.format == 'epub';
+    if (rules.isEmpty || rawContent.isEmpty) {
+      return (
+        displayContent: rawContent,
+        readableText: _chapterStore.readableTextAt(chapterIndex),
+      );
+    }
+    final cached = _cleanedChapterCache;
+    if (cached != null &&
+        cached.chapterIndex == chapterIndex &&
+        identical(cached.raw, rawContent) &&
+        _rulesEqual(cached.rules, rules)) {
+      return (
+        displayContent: cached.displayContent,
+        readableText: cached.readableText,
+      );
+    }
+    final displayContent = isEpub
+        ? TextCleanupService.applyToHtml(rawContent, rules)
+        : TextCleanupService.apply(rawContent, rules);
+    final readableText = isEpub
+        ? EpubParser.stripHtml(displayContent)
+        : displayContent;
+    _cleanedChapterCache = (
+      chapterIndex: chapterIndex,
+      raw: rawContent,
+      rules: List<TextCleanupRule>.unmodifiable(rules),
+      displayContent: displayContent,
+      readableText: readableText,
+    );
+    return (displayContent: displayContent, readableText: readableText);
+  }
+
+  bool _rulesEqual(List<TextCleanupRule> a, List<TextCleanupRule> b) {
+    if (identical(a, b)) return true;
+    if (a.length != b.length) return false;
+    for (var i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) return false;
+    }
+    return true;
+  }
+
+  String? _computeFooterRemainingLabel(
+    int chapterIndex,
+    String readableText,
+    ReadingMode mode,
+  ) {
+    if (_book?.format == 'pdf') {
+      final remaining = (_chapters.length - 1 - chapterIndex).clamp(0, 999999);
+      return remaining == 0 ? '末页' : '余 $remaining 页';
+    }
+    if (mode == ReadingMode.page &&
+        _pagedChapterIndex == chapterIndex &&
+        _totalPagedPages > 0) {
+      final remaining =
+          (_totalPagedPages - 1 - _currentPagedPage).clamp(0, _totalPagedPages);
+      if (remaining == 0) return '本章末页';
+      return '本章余 $remaining 页';
+    }
+    if (readableText.isEmpty) return null;
+    final remainingChars =
+        (readableText.length * (1.0 - _controller.scrollPosition.clamp(0.0, 1.0)))
+            .round();
+    if (remainingChars <= 80) return '将近章尾';
+    final minutes = (remainingChars / 450).ceil().clamp(1, 999);
+    return '本章约 $minutes 分钟';
+  }
+
+  void _openTextCleanupSheet() {
+    final chapterIndex = _controller.currentChapterIndex;
+    final sample = _chapterStore.readableTextAt(chapterIndex);
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (_) => TextCleanupSheet(
+        bookId: widget.bookId,
+        bookTitle: _book?.title ?? '当前书籍',
+        sampleText: sample,
+      ),
+    );
   }
 
   /// 把缓冲的阅读秒数落盘到 `reading_sessions`。
@@ -1472,6 +1821,26 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       preferencesProvider.select((p) => p.readerLandscape),
       (_, __) => _applyReaderOrientation(ref.read(preferencesProvider)),
     );
+    ref.listen(
+      preferencesProvider.select((p) => p.volumeKeyTurnPage),
+      (_, __) => _syncVolumeKeyInterception(),
+    );
+    ref.listen(
+      preferencesProvider.select((p) => p.autoScrollSpeed),
+      (_, __) {
+        if (_autoScrollActive &&
+            !_autoScrollPaused &&
+            _controller.readingMode == ReadingMode.page) {
+          _restartAutoScrollPagedTimer();
+        }
+      },
+    );
+    ref.listen(
+      ttsServiceProvider.select(
+        (tts) => (isPlaying: tts.isPlaying, isPaused: tts.isPaused),
+      ),
+      (_, __) => _syncVolumeKeyInterception(),
+    );
     // 正文纸张独立于全局主题：想黑底白字读书，不必把书架和设置页一起变暗。
     // 覆盖整棵子树而不是只染正文——工具栏、目录面板、快捷设置都从
     // colorScheme 取色，一起换才不会出现「黑底正文弹出白色目录」。
@@ -1565,9 +1934,16 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       ),
     );
     final chapter = _chapters[readerState.chapterIndex];
-    final content = readerState.chapterIndex < _chapterContents.length
+    final rawContent = readerState.chapterIndex < _chapterContents.length
         ? _chapterContents[readerState.chapterIndex]
         : '';
+    final cleanupRules =
+        ref.watch(effectiveTextCleanupRulesProvider(widget.bookId));
+    final cleanedChapter = _cleanedChapterAt(
+      readerState.chapterIndex,
+      rawContent,
+      cleanupRules,
+    );
 
     final ttsPlaybackState = ref.watch(
       ttsServiceProvider.select(
@@ -1584,6 +1960,10 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           lineFocusLineHeight: preferences.fontSize * preferences.lineHeight,
           lineFocusDimAmount: preferences.lineFocusDimAmount,
           tapToTurnPage: preferences.tapToTurnPage,
+          footerShowTime: preferences.footerShowTime,
+          footerShowBattery: preferences.footerShowBattery,
+          footerShowRemaining: preferences.footerShowRemaining,
+          autoScrollSpeed: preferences.autoScrollSpeed,
         ),
       ),
     );
@@ -1601,9 +1981,20 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       child: Scaffold(
         body: ImmersiveReaderShell(
           controller: _controller,
-          readerTapExclusionKeys: [_nextChapterButtonKey],
+          readerTapExclusionKeys: [
+            _nextChapterButtonKey,
+            if (_autoScrollActive) _autoScrollBarKey,
+          ],
           readingBrightness: overlayPreferences.brightness,
           brightnessGestureEnabled: overlayPreferences.gestureEnabled,
+          footerShowTime: overlayPreferences.footerShowTime,
+          footerShowBattery: overlayPreferences.footerShowBattery,
+          footerShowRemaining: overlayPreferences.footerShowRemaining,
+          footerRemainingLabel: _computeFooterRemainingLabel(
+            readerState.chapterIndex,
+            cleanedChapter.readableText,
+            readerState.readingMode,
+          ),
           lineFocusEnabled: overlayPreferences.lineFocusEnabled,
           lineFocusLineCount: overlayPreferences.lineFocusLineCount,
           lineFocusLineHeight: overlayPreferences.lineFocusLineHeight,
@@ -1623,6 +2014,24 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                 .read(preferencesProvider.notifier)
                 .updateReadingBrightness(value);
           },
+          autoScrollBar: _autoScrollActive
+              ? KeyedSubtree(
+                  key: _autoScrollBarKey,
+                  child: ReaderAutoScrollBar(
+                    isPaused: _autoScrollPaused,
+                    isPagedMode: readerState.readingMode == ReadingMode.page,
+                    speed: overlayPreferences.autoScrollSpeed,
+                    onTogglePause: () =>
+                        _setAutoScrollPaused(!_autoScrollPaused),
+                    onSpeedChanged: (speed) {
+                      ref
+                          .read(preferencesProvider.notifier)
+                          .updateAutoScrollSpeed(speed);
+                    },
+                    onStop: _stopAutoScroll,
+                  ),
+                )
+              : null,
           toolbarBuilder: () => ReaderToolbar(
             onBack: _exitReader,
             chapterTitle: chapter.title,
@@ -1654,17 +2063,16 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                 // 读没读起来、出了什么错都在面板里看得到。
                 unawaited(_ttsCoordinator.startFromReadingPosition());
               }
-              _showTtsPanel(
-                _chapterStore.readableTextAt(readerState.chapterIndex),
-              );
+              _showTtsPanel(cleanedChapter.readableText);
             },
           ),
           readerBody: Stack(
             children: [
               Positioned.fill(
                 child: _buildReaderWithChapterTransition(
-                  content,
+                  cleanedChapter.displayContent,
                   chapter,
+                  readableContent: cleanedChapter.readableText,
                   readingMode: readerState.readingMode,
                   ttsHighlight: readerState.ttsHighlight,
                   isDarkPaper: isDarkPaper,
@@ -1676,12 +2084,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           ttsMiniPlayer:
               (ttsPlaybackState.isPlaying || ttsPlaybackState.isPaused)
                   ? TtsMiniPlayer(
-                      content: _chapterStore.readableTextAt(
-                        readerState.chapterIndex,
-                      ),
-                      onTap: () => _showTtsPanel(
-                        _chapterStore.readableTextAt(readerState.chapterIndex),
-                      ),
+                      content: cleanedChapter.readableText,
+                      onTap: () => _showTtsPanel(cleanedChapter.readableText),
                     )
                   : null,
         ),
@@ -1692,6 +2096,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   Widget _buildReaderWithChapterTransition(
     String content,
     Chapter chapter, {
+    required String readableContent,
     required ReadingMode readingMode,
     required TtsHighlight? ttsHighlight,
     required bool isDarkPaper,
@@ -1699,6 +2104,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     final reader = _buildReaderWidget(
       content,
       chapter,
+      readableContent: readableContent,
       readingMode: readingMode,
       ttsHighlight: ttsHighlight,
       isDarkPaper: isDarkPaper,
@@ -1758,6 +2164,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   Widget _buildReaderWidget(
     String content,
     Chapter chapter, {
+    required String readableContent,
     required ReadingMode readingMode,
     required TtsHighlight? ttsHighlight,
     required bool isDarkPaper,
@@ -1807,7 +2214,6 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     final bookNotes =
         ref.watch(notesForBookProvider(widget.bookId)).valueOrNull ??
             const <Note>[];
-    final readableContent = _chapterStore.readableTextAt(chapterIndex);
     final chapterAnnotations = resolveChapterAnnotations(
       bookNotes,
       chapter.id,
@@ -1835,14 +2241,46 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             : TextAlign.start,
         paragraphIndent: readingPreferences.paragraphIndent,
         topContentPadding: readingPreferences.topContentPadding,
+        chinesePunctuationOptimization:
+            readingPreferences.chinesePunctuationOptimization,
         pageTurnEffect: readingPreferences.pageTurnEffect,
         initialPosition: _controller.scrollPosition,
         onPositionChanged: _onPagePositionChanged,
-        onPaginated: (starts) => _ttsCoordinator.onPagesLaidOut(
-          chapterIndex,
-          readableContent,
-          starts,
-        ),
+        onPageChanged: (pageIndex) {
+          if (_pagedChapterIndex != chapterIndex ||
+              _currentPagedPage != pageIndex) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              if (_pagedChapterIndex != chapterIndex ||
+                  _currentPagedPage != pageIndex) {
+                setState(() {
+                  _pagedChapterIndex = chapterIndex;
+                  _currentPagedPage = pageIndex;
+                });
+              }
+            });
+          }
+        },
+        onPaginated: (starts) {
+          _ttsCoordinator.onPagesLaidOut(
+            chapterIndex,
+            readableContent,
+            starts,
+          );
+          if (_pagedChapterIndex != chapterIndex ||
+              _totalPagedPages != starts.length) {
+            WidgetsBinding.instance.addPostFrameCallback((_) {
+              if (!mounted) return;
+              setState(() {
+                _pagedChapterIndex = chapterIndex;
+                _totalPagedPages = starts.length;
+                if (_currentPagedPage >= starts.length && starts.isNotEmpty) {
+                  _currentPagedPage = starts.length - 1;
+                }
+              });
+            });
+          }
+        },
         onAdvanceBeyondLast:
             chapterIndex < _chapters.length - 1 ? _goToNext : null,
         onRetreatBeforeFirst: chapterIndex > 0 ? _goToPreviousAtEnd : null,
@@ -1894,6 +2332,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             : TextAlign.start,
         paragraphIndent: readingPreferences.paragraphIndent,
         topContentPadding: readingPreferences.topContentPadding,
+        chinesePunctuationOptimization:
+            readingPreferences.chinesePunctuationOptimization,
         scrollController: _getScrollController(chapterIndex),
         ttsHighlight: ttsHighlight,
         onAiAction: (text) => _showAiPanel(null, text),
@@ -1928,6 +2368,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             : TextAlign.start,
         paragraphIndent: readingPreferences.paragraphIndent,
         topContentPadding: readingPreferences.topContentPadding,
+        chinesePunctuationOptimization:
+            readingPreferences.chinesePunctuationOptimization,
         scrollController: _getScrollController(chapterIndex),
         ttsHighlight: ttsHighlight,
         onAiAction: (text) => _showAiPanel(null, text),
@@ -2040,6 +2482,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   }
 
   void _showQuickSettings() {
+    final activeCleanupCount =
+        ref.read(effectiveTextCleanupRulesProvider(widget.bookId)).length;
     unawaited(
       showQuickSettingsPanel(
         context,
@@ -2048,6 +2492,11 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         isPdf: _book?.format == 'pdf',
         currentMode: _controller.readingMode,
         onModeChanged: _changeReadingMode,
+        activeCleanupRuleCount: activeCleanupCount,
+        onOpenTextCleanup:
+            _book?.format == 'pdf' ? null : _openTextCleanupSheet,
+        autoScrollActive: _autoScrollActive,
+        onToggleAutoScroll: _book?.format == 'pdf' ? null : _toggleAutoScroll,
       ),
     );
   }
@@ -2071,6 +2520,10 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       _restoreChapterPosition(chapterIndex, anchor);
     } else {
       _scheduleProgressSave(const Duration(milliseconds: 200));
+    }
+
+    if (_autoScrollActive && !_autoScrollPaused) {
+      _startAutoScrollEngine();
     }
   }
 }

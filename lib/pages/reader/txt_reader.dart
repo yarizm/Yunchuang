@@ -2,6 +2,7 @@ import '../../models/reading_defaults.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import '../../models/tts_highlight.dart';
+import '../../typography/chinese_typography.dart';
 import '../../widgets/reader_context_menu.dart';
 import '../../utils/font_utils.dart';
 import 'format_reader.dart';
@@ -23,6 +24,7 @@ class TxtReader extends FormatReader {
   final TextAlign textAlign;
   final int paragraphIndent;
   final double topContentPadding;
+  final bool chinesePunctuationOptimization;
   final ScrollController? scrollController;
   final TtsHighlight? ttsHighlight;
   final ValueChanged<String>? onAiAction;
@@ -52,6 +54,8 @@ class TxtReader extends FormatReader {
     this.textAlign = TextAlign.start,
     this.paragraphIndent = ReadingDefaults.paragraphIndent,
     this.topContentPadding = ReadingDefaults.topContentPadding,
+    this.chinesePunctuationOptimization =
+        ReadingDefaults.chinesePunctuationOptimization,
     this.scrollController,
     this.ttsHighlight,
     this.onAiAction,
@@ -285,11 +289,17 @@ class _TxtReaderState extends State<TxtReader> {
   }
 
   List<InlineSpan> _buildParagraphSpans(_TextParagraph paragraph) {
-    return applyHighlightLayers(
+    final highlighted = applyHighlightLayers(
       [TextSpan(text: paragraph.text)],
       paragraph.startOffset,
       _highlightLayers,
       annotations: _annotationLayers,
+    );
+    if (!widget.chinesePunctuationOptimization) return highlighted;
+    return ChineseTypography.applyPunctuationCompression(
+      highlighted,
+      fontSize: widget.fontSize,
+      baseLetterSpacing: widget.letterSpacing,
     );
   }
 

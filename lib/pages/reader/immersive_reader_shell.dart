@@ -4,6 +4,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../../services/device_status_service.dart';
 import '../../services/screen_brightness_service.dart';
 import 'reader_controller.dart';
 
@@ -12,11 +13,18 @@ class ImmersiveReaderShell extends StatefulWidget {
   final Widget Function() toolbarBuilder;
   final Widget readerBody;
   final Widget? ttsMiniPlayer;
+  final Widget? autoScrollBar;
   final List<GlobalKey> readerTapExclusionKeys;
   final double readingBrightness;
   final bool brightnessGestureEnabled;
   final ValueChanged<double>? onBrightnessChanged;
   final ReaderBrightnessController brightnessController;
+  final ReaderDeviceStatusProvider deviceStatusProvider;
+  final DateTime Function()? clock;
+  final bool footerShowTime;
+  final bool footerShowBattery;
+  final bool footerShowRemaining;
+  final String? footerRemainingLabel;
   final bool lineFocusEnabled;
   final int lineFocusLineCount;
   final double lineFocusLineHeight;
@@ -31,11 +39,18 @@ class ImmersiveReaderShell extends StatefulWidget {
     required this.toolbarBuilder,
     required this.readerBody,
     this.ttsMiniPlayer,
+    this.autoScrollBar,
     this.readerTapExclusionKeys = const [],
     this.readingBrightness = -1,
     this.brightnessGestureEnabled = false,
     this.onBrightnessChanged,
     this.brightnessController = const ScreenBrightnessService(),
+    this.deviceStatusProvider = const DeviceStatusService(),
+    this.clock,
+    this.footerShowTime = true,
+    this.footerShowBattery = true,
+    this.footerShowRemaining = true,
+    this.footerRemainingLabel,
     this.lineFocusEnabled = false,
     this.lineFocusLineCount = 3,
     this.lineFocusLineHeight = 32,
@@ -69,11 +84,21 @@ class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
   bool _showBrightnessHud = false;
   Timer? _brightnessHudTimer;
   int _brightnessSyncRevision = 0;
+  Timer? _clockTimer;
+  Timer? _batteryTimer;
+  String _timeLabel = '';
+  int? _batteryLevel;
 
   @override
   void initState() {
     super.initState();
     SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    _refreshTimeLabel();
+    _scheduleNextClockTick();
+    if (widget.footerShowBattery) {
+      unawaited(_refreshBatteryLevel());
+      _startBatteryPolling();
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_syncBrightnessPreference());
     });
@@ -89,6 +114,53 @@ class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
         oldWidget.brightnessController != widget.brightnessController) {
       unawaited(_syncBrightnessPreference());
     }
+    if (oldWidget.footerShowBattery != widget.footerShowBattery ||
+        oldWidget.deviceStatusProvider != widget.deviceStatusProvider) {
+      _batteryTimer?.cancel();
+      _batteryTimer = null;
+      if (widget.footerShowBattery) {
+        unawaited(_refreshBatteryLevel());
+        _startBatteryPolling();
+      }
+    }
+    if (oldWidget.clock != widget.clock) {
+      _refreshTimeLabel();
+    }
+  }
+
+  DateTime _now() => widget.clock?.call() ?? DateTime.now();
+
+  void _refreshTimeLabel() {
+    final now = _now();
+    final hour = now.hour.toString().padLeft(2, '0');
+    final minute = now.minute.toString().padLeft(2, '0');
+    _timeLabel = '$hour:$minute';
+  }
+
+  void _scheduleNextClockTick() {
+    _clockTimer?.cancel();
+    final now = _now();
+    final secondsLeft = 60 - now.second;
+    _clockTimer = Timer(Duration(seconds: secondsLeft.clamp(1, 60)), () {
+      if (!mounted) return;
+      setState(_refreshTimeLabel);
+      _scheduleNextClockTick();
+    });
+  }
+
+  void _startBatteryPolling() {
+    _batteryTimer?.cancel();
+    _batteryTimer = Timer.periodic(const Duration(minutes: 2), (_) {
+      if (mounted && widget.footerShowBattery) {
+        unawaited(_refreshBatteryLevel());
+      }
+    });
+  }
+
+  Future<void> _refreshBatteryLevel() async {
+    final level = await widget.deviceStatusProvider.getBatteryLevel();
+    if (!mounted || level == _batteryLevel) return;
+    setState(() => _batteryLevel = level);
   }
 
   void _hideToolbar() {
@@ -368,6 +440,8 @@ class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
   void dispose() {
     _shortTapTimer?.cancel();
     _brightnessHudTimer?.cancel();
+    _clockTimer?.cancel();
+    _batteryTimer?.cancel();
     _brightnessSyncRevision++;
     _pendingBrightness = null;
     if (_brightnessWriteInFlight) {
@@ -490,24 +564,139 @@ class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
                                     padding: const EdgeInsets.only(
                                         top: 6, bottom: 6),
                                     child: Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.spaceBetween,
                                       children: [
-                                        Text(
-                                          '第 $currentChapter / $chapterCount 章',
-                                          style: theme.textTheme.labelSmall
-                                              ?.copyWith(
-                                            color: theme
-                                                .colorScheme.onSurfaceVariant,
+                                        Flexible(
+                                          child: Row(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                '第 $currentChapter / $chapterCount 章',
+                                                style: theme
+                                                    .textTheme.labelSmall
+                                                    ?.copyWith(
+                                                  color: theme.colorScheme
+                                                      .onSurfaceVariant,
+                                                ),
+                                              ),
+                                              if (widget.footerShowRemaining &&
+                                                  widget.footerRemainingLabel !=
+                                                      null &&
+                                                  widget.footerRemainingLabel!
+                                                      .isNotEmpty) ...[
+                                                Text(
+                                                  ' · ',
+                                                  style: theme
+                                                      .textTheme.labelSmall
+                                                      ?.copyWith(
+                                                    color: theme.colorScheme
+                                                        .onSurfaceVariant
+                                                        .withValues(alpha: 0.6),
+                                                  ),
+                                                ),
+                                                Flexible(
+                                                  child: Text(
+                                                    widget
+                                                        .footerRemainingLabel!,
+                                                    key: const Key(
+                                                      'reader-footer-remaining',
+                                                    ),
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: theme
+                                                        .textTheme.labelSmall
+                                                        ?.copyWith(
+                                                      color: theme.colorScheme
+                                                          .onSurfaceVariant,
+                                                      fontFeatures: const [
+                                                        FontFeature
+                                                            .tabularFigures(),
+                                                      ],
+                                                    ),
+                                                  ),
+                                                ),
+                                              ],
+                                            ],
                                           ),
                                         ),
-                                        const Spacer(),
-                                        Text(
-                                          '${(progress * 100).round()}%',
-                                          style: theme.textTheme.labelSmall
-                                              ?.copyWith(
-                                            color: theme
-                                                .colorScheme.onSurfaceVariant,
-                                            fontWeight: FontWeight.w600,
-                                          ),
+                                        const SizedBox(width: 12),
+                                        Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            if (widget.footerShowTime &&
+                                                _timeLabel.isNotEmpty) ...[
+                                              Text(
+                                                _timeLabel,
+                                                key: const Key(
+                                                  'reader-footer-time',
+                                                ),
+                                                style: theme
+                                                    .textTheme.labelSmall
+                                                    ?.copyWith(
+                                                  color: theme.colorScheme
+                                                      .onSurfaceVariant,
+                                                  fontFeatures: const [
+                                                    FontFeature
+                                                        .tabularFigures(),
+                                                  ],
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                            ],
+                                            if (widget.footerShowBattery &&
+                                                _batteryLevel != null) ...[
+                                              Icon(
+                                                _batteryLevel! <= 15
+                                                    ? Icons
+                                                        .battery_alert_rounded
+                                                    : _batteryLevel! <= 45
+                                                        ? Icons
+                                                            .battery_3_bar_rounded
+                                                        : _batteryLevel! <= 80
+                                                            ? Icons
+                                                                .battery_5_bar_rounded
+                                                            : Icons
+                                                                .battery_full_rounded,
+                                                size: 13,
+                                                color: _batteryLevel! <= 15
+                                                    ? theme.colorScheme.error
+                                                    : theme.colorScheme
+                                                        .onSurfaceVariant,
+                                              ),
+                                              const SizedBox(width: 2),
+                                              Text(
+                                                '$_batteryLevel%',
+                                                key: const Key(
+                                                  'reader-footer-battery',
+                                                ),
+                                                style: theme
+                                                    .textTheme.labelSmall
+                                                    ?.copyWith(
+                                                  color: theme.colorScheme
+                                                      .onSurfaceVariant,
+                                                  fontFeatures: const [
+                                                    FontFeature
+                                                        .tabularFigures(),
+                                                  ],
+                                                ),
+                                              ),
+                                              const SizedBox(width: 8),
+                                            ],
+                                            Text(
+                                              '${(progress * 100).round()}%',
+                                              style: theme.textTheme.labelSmall
+                                                  ?.copyWith(
+                                                color: theme.colorScheme
+                                                    .onSurfaceVariant,
+                                                fontWeight: FontWeight.w600,
+                                                fontFeatures: const [
+                                                  FontFeature.tabularFigures(),
+                                                ],
+                                              ),
+                                            ),
+                                          ],
                                         ),
                                       ],
                                     ),
@@ -537,6 +726,16 @@ class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
                 ),
               ),
             ),
+            if (widget.autoScrollBar != null)
+              Positioned(
+                bottom: mediaPadding.bottom +
+                    (toolbarVisible
+                        ? (toolbarExpanded ? 160.0 : 116.0)
+                        : 40.0),
+                left: 16,
+                right: 16,
+                child: Center(child: widget.autoScrollBar!),
+              ),
             if (widget.ttsMiniPlayer != null)
               Positioned(
                 bottom: mediaPadding.bottom + ttsBottomOffset,

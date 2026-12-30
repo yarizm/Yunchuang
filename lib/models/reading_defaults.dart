@@ -72,6 +72,20 @@ class ReadingDefaults {
   static const String readerPaperId = 'theme';
   static const int? readerPaperColor = null;
 
+  /// 中文连续标点挤压与避头尾禁则优化。
+  static const bool chinesePunctuationOptimization = true;
+
+  /// Android 音量键翻页（听书播放期间自动让出给系统音量调节）。
+  static const bool volumeKeyTurnPage = false;
+
+  /// 自动滚动速度（像素/秒，翻页模式下按比例换算为每页停留时长）。
+  static const double autoScrollSpeed = 48.0;
+
+  // 沉浸页脚状态信息
+  static const bool footerShowTime = true;
+  static const bool footerShowBattery = true;
+  static const bool footerShowRemaining = true;
+
   // PDF 显示
   static const double pdfCropAmount = 0;
   static const double pdfContrast = 1;

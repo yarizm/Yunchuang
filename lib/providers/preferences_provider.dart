@@ -42,6 +42,12 @@ class ReadingPreferences {
   final bool enhancedAnimations;
   final String readerPaperId;
   final int? readerPaperColor;
+  final bool chinesePunctuationOptimization;
+  final bool volumeKeyTurnPage;
+  final double autoScrollSpeed;
+  final bool footerShowTime;
+  final bool footerShowBattery;
+  final bool footerShowRemaining;
 
   const ReadingPreferences({
     this.fontSize = ReadingDefaults.fontSize,
@@ -76,6 +82,13 @@ class ReadingPreferences {
     this.enhancedAnimations = ReadingDefaults.enhancedAnimations,
     this.readerPaperId = ReadingDefaults.readerPaperId,
     this.readerPaperColor = ReadingDefaults.readerPaperColor,
+    this.chinesePunctuationOptimization =
+        ReadingDefaults.chinesePunctuationOptimization,
+    this.volumeKeyTurnPage = ReadingDefaults.volumeKeyTurnPage,
+    this.autoScrollSpeed = ReadingDefaults.autoScrollSpeed,
+    this.footerShowTime = ReadingDefaults.footerShowTime,
+    this.footerShowBattery = ReadingDefaults.footerShowBattery,
+    this.footerShowRemaining = ReadingDefaults.footerShowRemaining,
   });
 
   ReadingPreferences copyWith({
@@ -113,6 +126,12 @@ class ReadingPreferences {
     bool? enhancedAnimations,
     String? readerPaperId,
     int? readerPaperColor,
+    bool? chinesePunctuationOptimization,
+    bool? volumeKeyTurnPage,
+    double? autoScrollSpeed,
+    bool? footerShowTime,
+    bool? footerShowBattery,
+    bool? footerShowRemaining,
   }) {
     return ReadingPreferences(
       fontSize: fontSize ?? this.fontSize,
@@ -152,6 +171,13 @@ class ReadingPreferences {
       // 没有「清掉自定义色」这一路：切到预设时故意把色值留着，
       // 用户切回自定义还能拿回原来那个颜色（见 updateReaderPaper）。
       readerPaperColor: readerPaperColor ?? this.readerPaperColor,
+      chinesePunctuationOptimization: chinesePunctuationOptimization ??
+          this.chinesePunctuationOptimization,
+      volumeKeyTurnPage: volumeKeyTurnPage ?? this.volumeKeyTurnPage,
+      autoScrollSpeed: autoScrollSpeed ?? this.autoScrollSpeed,
+      footerShowTime: footerShowTime ?? this.footerShowTime,
+      footerShowBattery: footerShowBattery ?? this.footerShowBattery,
+      footerShowRemaining: footerShowRemaining ?? this.footerShowRemaining,
     );
   }
 
@@ -205,6 +231,13 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
   static const _kEnhancedAnimations = 'enhancedAnimations';
   static const _kReaderPaperId = 'readerPaperId';
   static const _kReaderPaperColor = 'readerPaperColor';
+  static const _kChinesePunctuationOptimization =
+      'chinesePunctuationOptimization';
+  static const _kVolumeKeyTurnPage = 'volumeKeyTurnPage';
+  static const _kAutoScrollSpeed = 'autoScrollSpeed';
+  static const _kFooterShowTime = 'footerShowTime';
+  static const _kFooterShowBattery = 'footerShowBattery';
+  static const _kFooterShowRemaining = 'footerShowRemaining';
 
   @override
   ReadingPreferences build() {
@@ -269,6 +302,21 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
       readerPaperId:
           prefs.getString(_kReaderPaperId) ?? ReadingDefaults.readerPaperId,
       readerPaperColor: prefs.getInt(_kReaderPaperColor),
+      chinesePunctuationOptimization:
+          prefs.getBool(_kChinesePunctuationOptimization) ??
+              ReadingDefaults.chinesePunctuationOptimization,
+      volumeKeyTurnPage: prefs.getBool(_kVolumeKeyTurnPage) ??
+          ReadingDefaults.volumeKeyTurnPage,
+      autoScrollSpeed: (prefs.getDouble(_kAutoScrollSpeed) ??
+              ReadingDefaults.autoScrollSpeed)
+          .clamp(15.0, 200.0)
+          .toDouble(),
+      footerShowTime:
+          prefs.getBool(_kFooterShowTime) ?? ReadingDefaults.footerShowTime,
+      footerShowBattery: prefs.getBool(_kFooterShowBattery) ??
+          ReadingDefaults.footerShowBattery,
+      footerShowRemaining: prefs.getBool(_kFooterShowRemaining) ??
+          ReadingDefaults.footerShowRemaining,
     );
   }
 
@@ -480,6 +528,39 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
       return;
     }
     state = state.copyWith(readerPaperId: paper.id);
+  }
+
+  void updateChinesePunctuationOptimization(bool value) {
+    state = state.copyWith(chinesePunctuationOptimization: value);
+    ref
+        .read(sharedPreferencesProvider)
+        .setBool(_kChinesePunctuationOptimization, value);
+  }
+
+  void updateVolumeKeyTurnPage(bool value) {
+    state = state.copyWith(volumeKeyTurnPage: value);
+    ref.read(sharedPreferencesProvider).setBool(_kVolumeKeyTurnPage, value);
+  }
+
+  void updateAutoScrollSpeed(double value) {
+    final normalized = value.clamp(15.0, 200.0).toDouble();
+    state = state.copyWith(autoScrollSpeed: normalized);
+    ref.read(sharedPreferencesProvider).setDouble(_kAutoScrollSpeed, normalized);
+  }
+
+  void updateFooterShowTime(bool value) {
+    state = state.copyWith(footerShowTime: value);
+    ref.read(sharedPreferencesProvider).setBool(_kFooterShowTime, value);
+  }
+
+  void updateFooterShowBattery(bool value) {
+    state = state.copyWith(footerShowBattery: value);
+    ref.read(sharedPreferencesProvider).setBool(_kFooterShowBattery, value);
+  }
+
+  void updateFooterShowRemaining(bool value) {
+    state = state.copyWith(footerShowRemaining: value);
+    ref.read(sharedPreferencesProvider).setBool(_kFooterShowRemaining, value);
   }
 
   double _readReadingBrightness(SharedPreferences prefs) {

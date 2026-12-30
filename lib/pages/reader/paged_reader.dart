@@ -10,6 +10,7 @@ import '../../models/tts_highlight.dart';
 import '../../utils/html_to_textspan.dart';
 import '../../widgets/reader_context_menu.dart';
 import '../../utils/font_utils.dart';
+import '../../typography/chinese_typography.dart';
 import '../../typography/typesetter.dart';
 import 'format_reader.dart';
 import 'paragraph_layout.dart';
@@ -28,6 +29,7 @@ class PagedReader extends FormatReader {
   final TextAlign textAlign;
   final int paragraphIndent;
   final double topContentPadding;
+  final bool chinesePunctuationOptimization;
   final String? chapterTitle;
   final ValueChanged<String>? onAiAction;
   final ValueChanged<String>? onTranslateAction;
@@ -74,6 +76,8 @@ class PagedReader extends FormatReader {
     this.textAlign = TextAlign.start,
     this.paragraphIndent = ReadingDefaults.paragraphIndent,
     this.topContentPadding = ReadingDefaults.topContentPadding,
+    this.chinesePunctuationOptimization =
+        ReadingDefaults.chinesePunctuationOptimization,
     this.onAiAction,
     this.onTranslateAction,
     this.onTtsAction,
@@ -496,29 +500,41 @@ class _PagedReaderState extends State<PagedReader> {
         paragraphText: paragraphText,
       );
       final isRich = _indexedRichSpans.isNotEmpty;
+      final optimizeCjk = widget.chinesePunctuationOptimization;
       final measureKey = isRich
-          ? 'rich:${paragraph.start}:$indentPrefix'
-          : '$indentPrefix$paragraphText';
+          ? 'rich:${paragraph.start}:$indentPrefix:$optimizeCjk'
+          : '$indentPrefix$paragraphText:$optimizeCjk';
       var paragraphLines = _paragraphLineCache[measureKey];
       if (paragraphLines == null) {
-        final measured = isRich
+        final rawBodySpans = isRich
+            ? _sliceBaseSpans(
+                paragraph.start,
+                paragraph.end,
+                paragraphText,
+              )
+            : <InlineSpan>[TextSpan(text: paragraphText)];
+        final bodySpans = optimizeCjk
+            ? ChineseTypography.applyPunctuationCompression(
+                rawBodySpans,
+                fontSize: widget.fontSize,
+                baseLetterSpacing: widget.letterSpacing,
+              )
+            : rawBodySpans;
+        final measured = (isRich || optimizeCjk)
             ? measurer.layoutSpan(
                 span: TextSpan(
                   style: _bodyStyle,
                   children: [
                     if (indentPrefix.isNotEmpty) TextSpan(text: indentPrefix),
-                    ..._sliceBaseSpans(
-                      paragraph.start,
-                      paragraph.end,
-                      paragraphText,
-                    ),
+                    ...bodySpans,
                   ],
                 ),
                 maxWidth: bodyWidth,
                 direction: textDirection,
+                applyKinsoku: optimizeCjk,
               )
             : measurer.layout(
-                text: measureKey,
+                text: '$indentPrefix$paragraphText',
                 style: _bodyStyle,
                 maxWidth: bodyWidth,
                 direction: textDirection,
@@ -667,6 +683,8 @@ class _PagedReaderState extends State<PagedReader> {
         oldWidget.textAlign != widget.textAlign ||
         oldWidget.paragraphIndent != widget.paragraphIndent ||
         oldWidget.topContentPadding != widget.topContentPadding ||
+        oldWidget.chinesePunctuationOptimization !=
+            widget.chinesePunctuationOptimization ||
         oldWidget.chapterTitle != widget.chapterTitle ||
         oldWidget.content != widget.content ||
         oldWidget.htmlContent != widget.htmlContent;
@@ -994,11 +1012,17 @@ class _PagedReaderState extends State<PagedReader> {
     final baseSpans = _indexedRichSpans.isEmpty
         ? <InlineSpan>[TextSpan(text: text)]
         : _sliceBaseSpans(globalStart, globalStart + text.length, text);
-    return applyHighlightLayers(
+    final highlighted = applyHighlightLayers(
       baseSpans,
       globalStart,
       _highlightLayers,
       annotations: _annotationLayers,
+    );
+    if (!widget.chinesePunctuationOptimization) return highlighted;
+    return ChineseTypography.applyPunctuationCompression(
+      highlighted,
+      fontSize: widget.fontSize,
+      baseLetterSpacing: widget.letterSpacing,
     );
   }
 

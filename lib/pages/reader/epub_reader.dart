@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import '../../models/html_text_document.dart';
 import '../../models/reading_defaults.dart';
 import '../../models/tts_highlight.dart';
+import '../../typography/chinese_typography.dart';
 import '../../utils/font_utils.dart';
 import '../../utils/html_to_textspan.dart';
 import '../../widgets/reader_context_menu.dart';
@@ -30,6 +31,7 @@ class EpubReader extends FormatReader {
   final TextAlign textAlign;
   final int paragraphIndent;
   final double topContentPadding;
+  final bool chinesePunctuationOptimization;
   final TtsHighlight? ttsHighlight;
   final ValueChanged<String>? onAiAction;
   final ValueChanged<String>? onTranslateAction;
@@ -61,6 +63,8 @@ class EpubReader extends FormatReader {
     this.textAlign = TextAlign.start,
     this.paragraphIndent = ReadingDefaults.paragraphIndent,
     this.topContentPadding = ReadingDefaults.topContentPadding,
+    this.chinesePunctuationOptimization =
+        ReadingDefaults.chinesePunctuationOptimization,
     this.ttsHighlight,
     this.onAiAction,
     this.onTranslateAction,
@@ -102,11 +106,17 @@ class _EpubReaderState extends State<EpubReader> {
   List<GestureRecognizer> _linkRecognizers = [];
 
   List<InlineSpan> _highlightedSpans(_EpubChunk chunk) {
-    return applyHighlightLayers(
+    final highlighted = applyHighlightLayers(
       chunk.spans,
       chunk.startOffset,
       _highlightLayers,
       annotations: _annotationLayers,
+    );
+    if (!widget.chinesePunctuationOptimization) return highlighted;
+    return ChineseTypography.applyPunctuationCompression(
+      highlighted,
+      fontSize: widget.fontSize,
+      baseLetterSpacing: widget.letterSpacing,
     );
   }
 

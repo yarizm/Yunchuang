@@ -22,6 +22,10 @@ Future<void> showQuickSettingsPanel(
   bool isPdf = false,
   ReadingMode currentMode = ReadingMode.scroll,
   ValueChanged<ReadingMode>? onModeChanged,
+  int activeCleanupRuleCount = 0,
+  VoidCallback? onOpenTextCleanup,
+  bool autoScrollActive = false,
+  VoidCallback? onToggleAutoScroll,
 }) async {
   final globalPreferences = ref.read(preferencesProvider);
   final notifier = ref.read(preferencesProvider.notifier);
@@ -63,6 +67,10 @@ Future<void> showQuickSettingsPanel(
         currentMode: currentMode,
         customFonts: customFonts,
         onModeChanged: onModeChanged,
+        activeCleanupRuleCount: activeCleanupRuleCount,
+        onOpenTextCleanup: onOpenTextCleanup,
+        autoScrollActive: autoScrollActive,
+        onToggleAutoScroll: onToggleAutoScroll,
       ),
     ),
   );
@@ -79,6 +87,10 @@ class _QuickSettingsContent extends StatefulWidget {
   final ReadingMode currentMode;
   final List<CustomFontEntry> customFonts;
   final ValueChanged<ReadingMode>? onModeChanged;
+  final int activeCleanupRuleCount;
+  final VoidCallback? onOpenTextCleanup;
+  final bool autoScrollActive;
+  final VoidCallback? onToggleAutoScroll;
 
   const _QuickSettingsContent({
     required this.prefs,
@@ -91,6 +103,10 @@ class _QuickSettingsContent extends StatefulWidget {
     required this.currentMode,
     this.customFonts = const [],
     this.onModeChanged,
+    this.activeCleanupRuleCount = 0,
+    this.onOpenTextCleanup,
+    this.autoScrollActive = false,
+    this.onToggleAutoScroll,
   });
 
   @override
@@ -122,6 +138,12 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
   late int _paragraphIndent;
   late String _pageTurnEffect;
   late bool _tapToTurnPage;
+  late bool _chinesePunctuationOptimization;
+  late bool _volumeKeyTurnPage;
+  late double _autoScrollSpeed;
+  late bool _footerShowTime;
+  late bool _footerShowBattery;
+  late bool _footerShowRemaining;
   String? _fontFamily;
   late bool _usesBookSettings;
   bool _scopeChanging = false;
@@ -155,6 +177,13 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
     _paragraphIndent = widget.prefs.paragraphIndent;
     _pageTurnEffect = widget.prefs.pageTurnEffect;
     _tapToTurnPage = widget.globalPreferences.tapToTurnPage;
+    _chinesePunctuationOptimization =
+        widget.globalPreferences.chinesePunctuationOptimization;
+    _volumeKeyTurnPage = widget.globalPreferences.volumeKeyTurnPage;
+    _autoScrollSpeed = widget.globalPreferences.autoScrollSpeed;
+    _footerShowTime = widget.globalPreferences.footerShowTime;
+    _footerShowBattery = widget.globalPreferences.footerShowBattery;
+    _footerShowRemaining = widget.globalPreferences.footerShowRemaining;
     _fontFamily = widget.prefs.fontFamily;
     _usesBookSettings = widget.usesBookSettings;
   }
@@ -493,6 +522,77 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
                         },
                         divisions: 4,
                       ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '中文标点优化',
+                                  style: theme.textTheme.titleSmall,
+                                ),
+                                Text(
+                                  '连续标点挤压与避头尾禁则',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          Switch(
+                            key: const Key('quick-settings-cjk-punctuation'),
+                            value: _chinesePunctuationOptimization,
+                            onChanged: (value) {
+                              setState(
+                                () => _chinesePunctuationOptimization = value,
+                              );
+                              widget.notifier
+                                  .updateChinesePunctuationOptimization(value);
+                            },
+                          ),
+                        ],
+                      ),
+                      if (widget.onOpenTextCleanup != null) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '文本净化 / 替换规则',
+                                    style: theme.textTheme.titleSmall,
+                                  ),
+                                  Text(
+                                    widget.activeCleanupRuleCount > 0
+                                        ? '当前生效 ${widget.activeCleanupRuleCount} 条规则'
+                                        : '去水印、多余空行或统一译名',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            OutlinedButton.icon(
+                              key: const Key('quick-settings-text-cleanup'),
+                              onPressed: () {
+                                Navigator.of(context).pop();
+                                widget.onOpenTextCleanup?.call();
+                              },
+                              icon: const Icon(
+                                Icons.cleaning_services_outlined,
+                                size: 16,
+                              ),
+                              label: const Text('管理'),
+                            ),
+                          ],
+                        ),
+                      ],
                       const SizedBox(height: 16),
                       // Reading mode
                       Row(
@@ -786,6 +886,135 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
                         ],
                       ),
                     ],
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                '音量键翻页（Android）',
+                                style: theme.textTheme.titleSmall,
+                              ),
+                              Text(
+                                '听书期间自动让出音量键用于调音量',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: theme.colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        Switch(
+                          key: const Key('quick-settings-volume-key-turn-page'),
+                          value: _volumeKeyTurnPage,
+                          onChanged: (value) {
+                            setState(() => _volumeKeyTurnPage = value);
+                            widget.notifier.updateVolumeKeyTurnPage(value);
+                          },
+                        ),
+                      ],
+                    ),
+                    if (!widget.isPdf && widget.onToggleAutoScroll != null) ...[
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Text(
+                                  '自动滚动阅读',
+                                  style: theme.textTheme.titleSmall,
+                                ),
+                                Text(
+                                  '翻页模式下自动定时翻页',
+                                  style: theme.textTheme.bodySmall?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                          FilledButton.tonalIcon(
+                            key: const Key('quick-settings-auto-scroll-toggle'),
+                            onPressed: () {
+                              Navigator.of(context).pop();
+                              widget.onToggleAutoScroll?.call();
+                            },
+                            icon: Icon(
+                              widget.autoScrollActive
+                                  ? Icons.stop_rounded
+                                  : Icons.play_arrow_rounded,
+                              size: 18,
+                            ),
+                            label: Text(
+                              widget.autoScrollActive ? '停止' : '开始',
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      _buildSliderRow(
+                        '滚速',
+                        _autoScrollSpeed,
+                        15,
+                        200,
+                        '${_autoScrollSpeed.round()}',
+                        (value) {
+                          setState(() => _autoScrollSpeed = value);
+                        },
+                        onChangeEnd: (value) {
+                          widget.notifier.updateAutoScrollSpeed(value);
+                        },
+                      ),
+                    ],
+                    const SizedBox(height: 10),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Text(
+                        '沉浸页脚信息',
+                        style: theme.textTheme.titleSmall,
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Wrap(
+                        spacing: 8,
+                        runSpacing: 6,
+                        children: [
+                          FilterChip(
+                            key: const Key('quick-settings-footer-time'),
+                            label: const Text('当前时间'),
+                            selected: _footerShowTime,
+                            onSelected: (value) {
+                              setState(() => _footerShowTime = value);
+                              widget.notifier.updateFooterShowTime(value);
+                            },
+                          ),
+                          FilterChip(
+                            key: const Key('quick-settings-footer-battery'),
+                            label: const Text('设备电量'),
+                            selected: _footerShowBattery,
+                            onSelected: (value) {
+                              setState(() => _footerShowBattery = value);
+                              widget.notifier.updateFooterShowBattery(value);
+                            },
+                          ),
+                          FilterChip(
+                            key: const Key('quick-settings-footer-remaining'),
+                            label: const Text('本章余量'),
+                            selected: _footerShowRemaining,
+                            onSelected: (value) {
+                              setState(() => _footerShowRemaining = value);
+                              widget.notifier.updateFooterShowRemaining(value);
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
                     if (supportsReaderLandscape) ...[
                       const SizedBox(height: 8),
                       Row(

@@ -1,5 +1,6 @@
 import 'package:flutter/painting.dart';
 
+import 'chinese_typography.dart';
 import 'line_box.dart';
 
 /// 向排版内核提供「给定文本与样式在给定宽度下排成哪些行」的能力。
@@ -46,8 +47,10 @@ class FlutterTextMeasurer implements TextMeasurer {
     required double maxWidth,
     required TextDirection direction,
     StrutStyle? strutStyle,
+    bool applyKinsoku = false,
   }) {
-    if (span.toPlainText(includeSemanticsLabels: false).isEmpty) {
+    final plainText = span.toPlainText(includeSemanticsLabels: false);
+    if (plainText.isEmpty) {
       return const [];
     }
 
@@ -80,7 +83,9 @@ class FlutterTextMeasurer implements TextMeasurer {
         ));
       }
 
-      return boxes;
+      return applyKinsoku
+          ? ChineseTypography.applyKinsokuLineRules(plainText, boxes)
+          : boxes;
     } finally {
       painter.dispose();
     }
