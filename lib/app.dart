@@ -10,11 +10,11 @@ import 'theme/app_motion.dart';
 import 'theme/app_theme.dart';
 import 'utils/app_orientation.dart';
 import 'providers/book_provider.dart';
+import 'providers/book_source_provider.dart';
 import 'providers/database_provider.dart';
 import 'providers/note_provider.dart';
 import 'providers/preferences_provider.dart';
 import 'providers/reading_stats_provider.dart';
-import 'providers/silverbullet_provider.dart';
 import 'providers/webdav_provider.dart';
 import 'widgets/animated_branch_container.dart';
 import 'widgets/app_background.dart';
@@ -128,6 +128,17 @@ class _MainShellState extends ConsumerState<MainShell> {
   void _maybeAutoBackup() {
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
+      // 先同步在线书源拉取新章，再做 WebDAV 轻量进度同步，确保双端连载进度基于最新章节对齐。
+      final sourceResult = await ref
+          .read(autoBookSourceSyncServiceProvider)
+          .syncIfEnabled();
+      if (mounted && sourceResult != null && sourceResult.hasLocalChanges) {
+        ref.invalidate(booksProvider);
+        ref.invalidate(allNotesProvider);
+        ref.invalidate(notesForBookProvider);
+        ref.invalidate(allReadingProgressProvider);
+      }
+      if (!mounted) return;
       final config = ref.read(webDavConfigProvider);
       final syncResult = await ref
           .read(autoReadingStateSyncServiceProvider)
@@ -137,17 +148,6 @@ class _MainShellState extends ConsumerState<MainShell> {
         ref.invalidate(allReadingProgressProvider);
         ref.invalidate(readingStatsProvider);
         ref.invalidate(readingHeatmapProvider);
-      }
-      if (!mounted) return;
-      final sbConfig = ref.read(silverBulletConfigProvider);
-      final sbResult = await ref
-          .read(autoSilverBulletSyncServiceProvider)
-          .syncIfEnabled(sbConfig);
-      if (mounted && sbResult != null && sbResult.hasLocalChanges) {
-        ref.invalidate(booksProvider);
-        ref.invalidate(allNotesProvider);
-        ref.invalidate(notesForBookProvider);
-        ref.invalidate(allReadingProgressProvider);
       }
       if (!mounted) return;
       await ref.read(autoBackupServiceProvider).runIfDue(config);

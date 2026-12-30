@@ -5,6 +5,7 @@ import '../services/auto_backup_service.dart';
 import '../services/backup_service.dart';
 import '../services/reading_state_sync_service.dart';
 import '../services/webdav_service.dart';
+import 'book_source_provider.dart';
 import 'database_provider.dart';
 import 'preferences_provider.dart';
 
@@ -96,6 +97,13 @@ final readingStateSyncServiceProvider =
     progressDao: ref.watch(progressDaoProvider),
     noteDao: ref.watch(noteDaoProvider),
     tombstoneStore: ref.watch(readingStateTombstoneStoreProvider),
+    logicalSyncKeyProvider: () {
+      try {
+        return ref.read(bookSourceStoreProvider).buildLogicalSyncKeyMap();
+      } on UnimplementedError {
+        return const {};
+      }
+    },
   );
 });
 

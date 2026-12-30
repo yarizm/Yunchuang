@@ -344,6 +344,10 @@ class BookService {
     required String title,
     String author = '',
     String? description,
+    String? seriesName,
+    double? seriesIndex,
+    Uint8List? coverBytes,
+    String? coverExtension,
     required List<ParsedChapter> chapters,
   }) async {
     final trimmedTitle = _truncateSafe(title.trim(), 500);
@@ -354,6 +358,9 @@ class BookService {
       throw ArgumentError('书籍没有可导入的章节');
     }
     final safeAuthor = _truncateSafe(author.trim(), 200);
+    final safeSeriesName = seriesName == null || seriesName.trim().isEmpty
+        ? null
+        : _truncateSafe(seriesName.trim(), 200);
 
     final normalizedChapters = [
       for (var index = 0; index < chapters.length; index++)
@@ -399,6 +406,18 @@ class BookService {
     final destPath = p.join(booksDir.path, '${_uuid.v4()}.txt');
     await File(destPath).writeAsBytes(bytes, flush: true);
 
+    String? savedCoverPath;
+    if (coverBytes != null && coverBytes.isNotEmpty) {
+      final ext = _sanitizeImageExtension(coverExtension);
+      final coversDir = Directory(p.join(appDir.path, 'covers'));
+      if (!await coversDir.exists()) {
+        await coversDir.create(recursive: true);
+      }
+      final coverDest = p.join(coversDir.path, '${_uuid.v4()}.$ext');
+      await File(coverDest).writeAsBytes(coverBytes, flush: true);
+      savedCoverPath = coverDest;
+    }
+
     try {
       final chapterFactories = _chapterFactoriesFor(
         normalizedChapters,
@@ -409,9 +428,33 @@ class BookService {
         if (existing == null) {
           throw const BookDeletedDuringUpdateException('书籍在同步期间已被删除');
         }
+        final shouldSetCover = savedCoverPath != null &&
+            (existing.coverPath == null || existing.coverPath!.isEmpty);
+        final shouldSetAuthor =
+            safeAuthor.isNotEmpty && existing.author.trim().isEmpty;
+        final shouldSetDescription = description != null &&
+            description.trim().isNotEmpty &&
+            (existing.description == null ||
+                existing.description!.trim().isEmpty);
+        final shouldSetSeries = safeSeriesName != null &&
+            (existing.seriesName == null ||
+                existing.seriesName!.trim().isEmpty);
+
         await _replaceChapters(
           existing.id,
           BooksCompanion(
+            author: shouldSetAuthor ? Value(safeAuthor) : const Value.absent(),
+            description: shouldSetDescription
+                ? Value(description)
+                : const Value.absent(),
+            seriesName: shouldSetSeries
+                ? Value(safeSeriesName)
+                : const Value.absent(),
+            seriesIndex: shouldSetSeries && seriesIndex != null
+                ? Value(seriesIndex)
+                : const Value.absent(),
+            coverPath:
+                shouldSetCover ? Value(savedCoverPath) : const Value.absent(),
             filePath: Value(destPath),
             format: const Value('txt'),
             fileSize: Value(bytes.length),
@@ -422,6 +465,9 @@ class BookService {
           chapterFactories,
           recalculatePercentage: true,
         );
+        if (!shouldSetCover && savedCoverPath != null) {
+          await _deleteFileBestEffort(savedCoverPath);
+        }
         await _deleteFileBestEffort(existing.filePath);
         final updated = await _bookDao.getBookById(existing.id);
         if (updated == null) {
@@ -435,6 +481,9 @@ class BookService {
           title: Value(trimmedTitle),
           author: Value(safeAuthor),
           description: Value(description),
+          seriesName: Value(safeSeriesName),
+          seriesIndex: Value(seriesIndex),
+          coverPath: Value(savedCoverPath),
           filePath: Value(destPath),
           format: const Value('txt'),
           fileSize: Value(bytes.length),
@@ -445,8 +494,141 @@ class BookService {
       return (await _bookDao.getBookById(bookId))!;
     } catch (_) {
       await _deleteFileBestEffort(destPath);
+      if (savedCoverPath != null) {
+        await _deleteFileBestEffort(savedCoverPath);
+      }
       rethrow;
     }
+  }
+
+  /// 将远端下载的 EPUB/TXT/PDF 字节写入临时文件并走现有导入/替换链路（供 OPDS 等书源使用）。
+  Future<Book> importRemoteFileBytes({
+    int? existingBookId,
+    required Uint8List bytes,
+    required String fileName,
+    String? titleOverride,
+    String? authorOverride,
+    String? descriptionOverride,
+    Uint8List? coverBytes,
+    String? coverExtension,
+  }) async {
+    final appDir = await _appDirectoryProvider();
+    final tempDir = Directory(p.join(appDir.path, 'tmp_downloads'));
+    if (!await tempDir.exists()) {
+      await tempDir.create(recursive: true);
+    }
+    final ext = p.extension(fileName).toLowerCase();
+    final safeExt = const {'.epub', '.txt', '.pdf'}.contains(ext) ? ext : '.epub';
+    final tempFile = File(p.join(tempDir.path, '${_uuid.v4()}$safeExt'));
+    await tempFile.writeAsBytes(bytes, flush: true);
+
+    try {
+      Book book;
+      if (existingBookId != null) {
+        final existing = await _bookDao.getBookById(existingBookId);
+        if (existing == null) {
+          throw const BookDeletedDuringUpdateException('书籍在同步期间已被删除');
+        }
+        final analysis = await analyzeImport(tempFile.path);
+        final prepared = await _prepareImport(
+          analysis,
+          persistCover: existing.coverPath == null ||
+              existing.coverPath!.isEmpty,
+        );
+        try {
+          await _replaceChapters(
+            existing.id,
+            BooksCompanion(
+              filePath: Value(prepared.storedPath),
+              format: Value(prepared.format),
+              fileSize: Value(prepared.storedFileSize),
+              fileHash: Value(analysis.fileHash),
+              coverPath: prepared.coverPath != null
+                  ? Value(prepared.coverPath)
+                  : const Value.absent(),
+              updatedAt: Value(DateTime.now()),
+            ),
+            prepared.chapters,
+            _chapterFactories(prepared),
+            recalculatePercentage: true,
+          );
+          await _deleteFileBestEffort(existing.filePath);
+        } catch (_) {
+          await _deleteFileBestEffort(prepared.storedPath);
+          if (prepared.coverPath != null) {
+            await _deleteFileBestEffort(prepared.coverPath!);
+          }
+          rethrow;
+        }
+        book = (await _bookDao.getBookById(existing.id)) ?? existing;
+      } else {
+        book = await importBook(tempFile.path);
+      }
+
+      // 若解析结果缺少元数据或封面，用远端目录元信息补齐。
+      String? savedCoverPath;
+      final needsCover = coverBytes != null &&
+          coverBytes.isNotEmpty &&
+          (book.coverPath == null || book.coverPath!.isEmpty);
+      if (needsCover) {
+        final coversDir = Directory(p.join(appDir.path, 'covers'));
+        if (!await coversDir.exists()) {
+          await coversDir.create(recursive: true);
+        }
+        final imgExt = _sanitizeImageExtension(coverExtension);
+        final coverDest = p.join(coversDir.path, '${_uuid.v4()}.$imgExt');
+        await File(coverDest).writeAsBytes(coverBytes, flush: true);
+        savedCoverPath = coverDest;
+      }
+
+      final patchTitle = titleOverride != null &&
+              titleOverride.trim().isNotEmpty &&
+              (book.title.trim().isEmpty ||
+                  book.title == p.basenameWithoutExtension(tempFile.path))
+          ? _truncateSafe(titleOverride.trim(), 500)
+          : null;
+      final patchAuthor = authorOverride != null &&
+              authorOverride.trim().isNotEmpty &&
+              book.author.trim().isEmpty
+          ? _truncateSafe(authorOverride.trim(), 200)
+          : null;
+      final patchDesc = descriptionOverride != null &&
+              descriptionOverride.trim().isNotEmpty &&
+              (book.description == null || book.description!.trim().isEmpty)
+          ? descriptionOverride.trim()
+          : null;
+
+      if (patchTitle != null ||
+          patchAuthor != null ||
+          patchDesc != null ||
+          savedCoverPath != null) {
+        await _bookDao.updateBook(
+          book.toCompanion(true).copyWith(
+                title: patchTitle != null ? Value(patchTitle) : Value(book.title),
+                author:
+                    patchAuthor != null ? Value(patchAuthor) : Value(book.author),
+                description: patchDesc != null
+                    ? Value(patchDesc)
+                    : Value(book.description),
+                coverPath: savedCoverPath != null
+                    ? Value(savedCoverPath)
+                    : Value(book.coverPath),
+              ),
+        );
+        return (await _bookDao.getBookById(book.id)) ?? book;
+      }
+      return book;
+    } finally {
+      await _deleteFileBestEffort(tempFile.path);
+    }
+  }
+
+  static String _sanitizeImageExtension(String? raw) {
+    final cleaned = (raw ?? 'jpg').toLowerCase().replaceAll('.', '');
+    if (const {'jpg', 'jpeg', 'png', 'webp', 'gif'}.contains(cleaned)) {
+      return cleaned == 'jpeg' ? 'jpg' : cleaned;
+    }
+    return 'jpg';
   }
 
   /// 换掉一本书的全部章节，阅读进度、书签、笔记、生词跟着挂到新章节上。

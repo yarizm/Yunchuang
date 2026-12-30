@@ -80,11 +80,12 @@ class BackupService {
   ///
   /// 新增存放凭据的偏好键时必须让它落进这里的前缀。`externalTts` 是外部
   /// 语音服务（`ExternalTtsSettings.keyPrefix`），里面有 API Key；
-  /// `silverBullet` 是远端小说站点源（`SilverBulletConfig.keyPrefix`），含访问令牌。
+  /// `silverBullet` 与 `bookSource` 是远端在线书源配置，含访问令牌或账号密码。
   static const _credentialKeyPrefixes = [
     'webdav',
     'externalTts',
     'silverBullet',
+    'bookSource',
   ];
 
   static bool _isCredentialKey(String key) =>

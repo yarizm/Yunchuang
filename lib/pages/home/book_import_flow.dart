@@ -8,7 +8,7 @@ import '../../providers/book_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../services/book_service.dart';
 import '../../theme/glass_page_route.dart';
-import '../settings/silverbullet_source_page.dart';
+import '../settings/book_sources_page.dart';
 
 enum BookImportSource { files, folder, onlineSource }
 
@@ -68,7 +68,7 @@ class BookImportFlow {
           ListTile(
             leading: const Icon(Icons.cloud_download_outlined),
             title: const Text('从在线书源拉取'),
-            subtitle: const Text('连接 SilverBullet 小说站点并自动更新章节'),
+            subtitle: const Text('支持 SilverBullet / GitHub / OPDS / RSS 多书源'),
             onTap: () =>
                 Navigator.pop(sheetContext, BookImportSource.onlineSource),
           ),
@@ -79,7 +79,7 @@ class BookImportFlow {
     if (source == null || !context.mounted) return;
     if (source == BookImportSource.onlineSource) {
       await Navigator.of(context, rootNavigator: true).push(
-        GlassPageRoute(builder: (_) => const SilverBulletSourcePage()),
+        GlassPageRoute(builder: (_) => const BookSourcesPage()),
       );
       return;
     }

@@ -458,6 +458,7 @@ class ReadingStateSyncService {
   final ProgressDao _progressDao;
   final NoteDao _noteDao;
   final ReadingStateTombstoneStore? _tombstoneStore;
+  final Map<int, String> Function()? _logicalSyncKeyProvider;
   final DateTime Function() _now;
 
   ReadingStateSyncService({
@@ -466,12 +467,14 @@ class ReadingStateSyncService {
     required ProgressDao progressDao,
     required NoteDao noteDao,
     ReadingStateTombstoneStore? tombstoneStore,
+    Map<int, String> Function()? logicalSyncKeyProvider,
     DateTime Function()? now,
   })  : _webDav = webDav,
         _bookDao = bookDao,
         _progressDao = progressDao,
         _noteDao = noteDao,
         _tombstoneStore = tombstoneStore,
+        _logicalSyncKeyProvider = logicalSyncKeyProvider,
         _now = now ?? DateTime.now;
 
   /// 为笔记/划线/书签生成跨设备稳定的指纹键。
@@ -521,6 +524,8 @@ class ReadingStateSyncService {
     final remoteText = await _webDav.readTextFile(config, remoteFileName);
     final remoteBooks = _decodeRemoteBooks(remoteText);
     final mergedBooks = Map<String, SyncedBookState>.from(remoteBooks);
+    final logicalKeys =
+        _logicalSyncKeyProvider?.call() ?? const <int, String>{};
 
     final localBooks = await _bookDao.getAllBooks();
     var matchedBooks = 0;
@@ -532,10 +537,17 @@ class ReadingStateSyncService {
 
     for (final book in localBooks) {
       final hash = await _ensureBookHash(book);
-      if (hash == null || hash.isEmpty) continue;
+      final logicalKey = logicalKeys[book.id]?.trim();
+      final syncKey = (logicalKey != null && logicalKey.isNotEmpty)
+          ? logicalKey
+          : hash;
+      if (syncKey == null || syncKey.isEmpty) continue;
       matchedBooks++;
 
-      final remoteState = remoteBooks[hash];
+      final remoteState = remoteBooks[syncKey] ??
+          (hash != null && hash.isNotEmpty && hash != syncKey
+              ? remoteBooks[hash]
+              : null);
       final chapters = await _bookDao.getChapterSummariesForBook(book.id);
       final chapterById = {for (final c in chapters) c.id: c};
       final chapterBySortOrder = {for (final c in chapters) c.sortOrder: c};
@@ -686,7 +698,10 @@ class ReadingStateSyncService {
       }
 
       if (_tombstoneStore != null) {
-        absorbTombstones(_tombstoneStore.tombstonesForBook(hash, now: now));
+        absorbTombstones(_tombstoneStore.tombstonesForBook(syncKey, now: now));
+        if (hash != null && hash.isNotEmpty && hash != syncKey) {
+          absorbTombstones(_tombstoneStore.tombstonesForBook(hash, now: now));
+        }
       }
       if (remoteState != null) {
         absorbTombstones(remoteState.deletedNotes);
@@ -814,7 +829,7 @@ class ReadingStateSyncService {
 
       if (_tombstoneStore != null) {
         await _tombstoneStore.saveBookTombstones(
-          hash,
+          syncKey,
           mergedDeleted,
           now: now,
         );
@@ -823,7 +838,7 @@ class ReadingStateSyncService {
       final sortedMergedNotes = mergedNotesByKey.values.toList()
         ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
 
-      mergedBooks[hash] = SyncedBookState(
+      mergedBooks[syncKey] = SyncedBookState(
         title: book.title,
         readingStatus: book.readingStatus ?? remoteState?.readingStatus,
         progress: mergedProgress,
@@ -831,6 +846,9 @@ class ReadingStateSyncService {
         deletedNotes: mergedDeleted,
         readingSessions: mergedSessions,
       );
+      if (hash != null && hash.isNotEmpty && hash != syncKey) {
+        mergedBooks.remove(hash);
+      }
     }
 
     final payload = const JsonEncoder.withIndent('  ').convert({

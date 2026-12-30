@@ -7,6 +7,7 @@ import '../../models/book_reading_status.dart';
 import '../../models/book_shelf_options.dart';
 import '../../providers/book_import_progress.dart';
 import '../../providers/book_provider.dart';
+import '../../providers/book_source_provider.dart';
 import '../../providers/database_provider.dart';
 import '../../providers/preferences_provider.dart';
 import '../../widgets/empty_state.dart';
@@ -42,6 +43,12 @@ class HomePage extends ConsumerWidget {
     final shelfPreferences = ref.watch(bookShelfPreferencesProvider);
     final selectedBookIds = ref.watch(selectedShelfBookIdsProvider);
     final importProgress = ref.watch(bookImportProgressProvider);
+    Map<int, int> newChapterBadges;
+    try {
+      newChapterBadges = ref.watch(bookSourceNewChapterBadgesProvider);
+    } on UnimplementedError {
+      newChapterBadges = const <int, int>{};
+    }
     final theme = Theme.of(context);
 
     return Scaffold(
@@ -166,6 +173,8 @@ class HomePage extends ConsumerWidget {
                                 book: book,
                                 progress: progress,
                                 status: shelfStatusFor(book, progress),
+                                newChaptersCount:
+                                    newChapterBadges[book.id] ?? 0,
                                 selected: selectedBookIds.contains(book.id),
                                 onTap: selectedBookIds.isEmpty
                                     ? () => _openBook(
@@ -211,6 +220,8 @@ class HomePage extends ConsumerWidget {
                                   book: book,
                                   progress: progress,
                                   status: shelfStatusFor(book, progress),
+                                  newChaptersCount:
+                                      newChapterBadges[book.id] ?? 0,
                                   selected: selectedBookIds.contains(book.id),
                                   onTap: selectedBookIds.isEmpty
                                       ? () => _openBook(

@@ -11,6 +11,7 @@ class BookCard extends StatelessWidget {
   final Book book;
   final ReadingProgressData? progress;
   final BookReadingStatus? status;
+  final int newChaptersCount;
   final bool selected;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
@@ -21,6 +22,7 @@ class BookCard extends StatelessWidget {
     required this.book,
     this.progress,
     this.status,
+    this.newChaptersCount = 0,
     this.selected = false,
     this.onTap,
     this.onLongPress,
@@ -75,6 +77,30 @@ class BookCard extends StatelessWidget {
                             top: 8,
                             right: 8,
                             child: _buildStatusBadge(context, status!),
+                          ),
+                        if (newChaptersCount > 0)
+                          Positioned(
+                            bottom: 8,
+                            left: 8,
+                            child: Container(
+                              key: Key('book-new-chapters-badge-${book.id}'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 7,
+                                vertical: 2.5,
+                              ),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.primary,
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: Text(
+                                '+$newChaptersCount 新章',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onPrimary,
+                                  fontWeight: FontWeight.w700,
+                                  fontSize: 10.5,
+                                ),
+                              ),
+                            ),
                           ),
                         Positioned(
                           top: 4,

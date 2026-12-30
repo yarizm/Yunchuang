@@ -10,6 +10,7 @@ class BookListTile extends StatelessWidget {
   final Book book;
   final ReadingProgressData? progress;
   final BookReadingStatus status;
+  final int newChaptersCount;
   final bool selected;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
@@ -20,6 +21,7 @@ class BookListTile extends StatelessWidget {
     required this.book,
     required this.status,
     this.progress,
+    this.newChaptersCount = 0,
     this.selected = false,
     this.onTap,
     this.onLongPress,
@@ -73,6 +75,29 @@ class BookListTile extends StatelessWidget {
                             borderRadius: BorderRadius.circular(4),
                             child: BookCover(book: book),
                           ),
+                          if (newChaptersCount > 0 && !selected)
+                            Positioned(
+                              bottom: 3,
+                              left: 3,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 5,
+                                  vertical: 1.5,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: theme.colorScheme.primary,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Text(
+                                  '+$newChaptersCount',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: theme.colorScheme.onPrimary,
+                                    fontWeight: FontWeight.w700,
+                                    fontSize: 10,
+                                  ),
+                                ),
+                              ),
+                            ),
                           if (selected)
                             ColoredBox(
                               color: theme.colorScheme.primary
