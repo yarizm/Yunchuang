@@ -1,4 +1,4 @@
-# 升级 pubspec.yaml 版本号、提交并创建 v* tag，配合 .github/workflows/release.yml 自动发版。
+﻿# 升级 pubspec.yaml 版本号、提交并创建 v* tag，配合 .github/workflows/release.yml 自动发版。
 #
 # 构建号沿用 YYYYMMDDNN 规则；同一天内重复发版自动 +1，确保 Android versionCode 严格递增。
 #

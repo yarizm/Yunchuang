@@ -1,4 +1,4 @@
-# 从本机 android/key.properties 读取签名信息，一键上传为 GitHub Actions Secrets，
+﻿# 从本机 android/key.properties 读取签名信息，一键上传为 GitHub Actions Secrets，
 # 供 .github/workflows/release.yml 自动签名并发布 Android APK。
 #
 # 全程通过标准输入把密钥交给 gh secret set，不在终端打印任何密码或私钥内容。
