@@ -117,7 +117,7 @@ jobs:
           [ -z "$ANDROID_KEY_ALIAS" ] && missing+=("ANDROID_KEY_ALIAS")
           [ -z "$ANDROID_KEY_PASSWORD" ] && missing+=("ANDROID_KEY_PASSWORD")
           if [ "${#missing[@]}" -gt 0 ]; then
-            echo "::error::缺少 Android 签名 Secrets：${missing[*]}。为避免发布无法覆盖安装的 debug 签名包，请在仓库 Settings -> Secrets and variables -> Actions 中配置（或在本机运行 .\tool\setup_release_secrets.ps1 一键上传）。"
+            echo "::error::缺少 Android 签名 Secrets：${missing[*]}。为避免发布与历史版本签名不一致的安装包，请在仓库 Settings -> Secrets and variables -> Actions 中配置（或在本机运行 .\tool\setup_release_secrets.ps1 一键上传）。"
             exit 1
           fi
 
@@ -179,8 +179,10 @@ jobs:
           echo "::error::release APK 构建连续 ${attempts} 次失败"
           exit 1
 
-      - name: 校验 APK 签名并归档产物
+      - name: 校验 APK 证书指纹并归档产物
         env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
           VERSION: ${{ needs.validate.outputs.version }}
         run: |
           APK="build/app/outputs/flutter-apk/app-release.apk"
@@ -191,15 +193,86 @@ jobs:
 
           SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
           APKSIGNER="$(find "${SDK_ROOT}/build-tools" -maxdepth 2 -name apksigner 2>/dev/null | sort -V | tail -n 1 || true)"
-          if [ -n "$APKSIGNER" ]; then
-            CERT_INFO="$("$APKSIGNER" verify --print-certs "$APK")"
-          else
-            CERT_INFO="$(keytool -printcert -jarfile "$APK")"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::未找到 apksigner，无法校验 APK 证书 SHA-256 指纹。"
+            exit 1
           fi
 
-          if echo "$CERT_INFO" | grep -qi "CN=Android Debug"; then
-            echo "::error::检测到 APK 使用了 Android Debug 签名，已中止发布。"
-            exit 1
+          extract_cert_sha256() {
+            local apk_path="$1"
+            local cert_out digests
+            if ! cert_out="$("$APKSIGNER" verify --print-certs "$apk_path")"; then
+              echo "::error::apksigner 校验失败：${apk_path}" >&2
+              return 1
+            fi
+            digests="$(printf '%s\n' "$cert_out" \
+              | sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+)[[:space:]]*$/\1/p' \
+              | tr -d ':' \
+              | tr '[:upper:]' '[:lower:]' \
+              | sort -u)"
+            if [ -z "$digests" ] || printf '%s\n' "$digests" | grep -Evq '^[0-9a-f]{64}$'; then
+              echo "::error::无法从 ${apk_path} 提取有效的证书 SHA-256 指纹。" >&2
+              return 1
+            fi
+            printf '%s\n' "$digests"
+          }
+
+          NEW_SHA256="$(extract_cert_sha256 "$APK")"
+          echo "新包证书 SHA-256 指纹："
+          printf '%s\n' "$NEW_SHA256"
+
+          # 从历史已发布 Release 中查找最近一个包含 APK 的版本（优先正式版，排除当前 tag 与草稿），
+          # 严格比对证书 SHA-256 指纹，确保新包可以无损覆盖安装旧版。
+          RELEASES_JSON="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=50")"
+          PREV_INFO="$(printf '%s' "$RELEASES_JSON" | jq -r --arg tag "$TAG" '
+            [ .[]
+              | select(.draft == false and .tag_name != $tag)
+              | . as $r
+              | ([.assets[] | select(.name | endswith("-android-arm64-v8a.apk"))]
+                 + [.assets[] | select(.name | endswith(".apk"))]) as $apks
+              | select(($apks | length) > 0)
+              | {tag: $r.tag_name, prerelease: $r.prerelease, asset: $apks[0].name}
+            ]
+            | (map(select(.prerelease == false)) + map(select(.prerelease == true)))
+            | .[0] // empty
+            | "\(.tag)\t\(.asset)"
+          ')"
+
+          if [ -n "$PREV_INFO" ]; then
+            IFS=$'\t' read -r PREV_TAG PREV_ASSET <<< "$PREV_INFO"
+            PREV_APK="${RUNNER_TEMP}/prev-release.apk"
+            echo "下载历史发布包进行签名比对：${PREV_TAG} (${PREV_ASSET})"
+
+            downloaded=0
+            for attempt in 1 2 3; do
+              if gh release download "$PREV_TAG" \
+                --repo "$GITHUB_REPOSITORY" \
+                --pattern "$PREV_ASSET" \
+                --output "$PREV_APK" \
+                --clobber; then
+                downloaded=1
+                break
+              fi
+              if [ "$attempt" -lt 3 ]; then
+                sleep $((attempt * 5))
+              fi
+            done
+            if [ "$downloaded" -ne 1 ] || [ ! -s "$PREV_APK" ]; then
+              echo "::error::下载历史发布包 ${PREV_TAG}/${PREV_ASSET} 失败，已中止发布以避免签名不一致。"
+              exit 1
+            fi
+
+            PREV_SHA256="$(extract_cert_sha256 "$PREV_APK")"
+            echo "历史发布包 (${PREV_TAG}) 证书 SHA-256 指纹："
+            printf '%s\n' "$PREV_SHA256"
+
+            if [ "$NEW_SHA256" != "$PREV_SHA256" ]; then
+              echo "::error::APK 证书 SHA-256 指纹与历史发布包 (${PREV_TAG}) 不一致，已中止发布以防无法覆盖安装。新包: $(printf '%s' "$NEW_SHA256" | tr '\n' ',')；旧包(${PREV_TAG}): $(printf '%s' "$PREV_SHA256" | tr '\n' ',')"
+              exit 1
+            fi
+            echo "已通过签名校验：新包证书 SHA-256 指纹与 ${PREV_TAG} 完全一致，可保留覆盖安装能力。"
+          else
+            echo "::warning::未找到包含 APK 的历史已发布 Release，跳过旧包证书指纹比对（首次发布）。"
           fi
 
           mkdir -p dist
@@ -210,7 +283,7 @@ jobs:
       - name: 清理临时签名文件
         if: always()
         run: |
-          rm -f android/key.properties "${RUNNER_TEMP}/yunchuang-release.jks"
+          rm -f android/key.properties "${RUNNER_TEMP}/yunchuang-release.jks" "${RUNNER_TEMP}/prev-release.apk"
 
       - uses: actions/upload-artifact@v4
         with:
