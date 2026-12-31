@@ -197,6 +197,7 @@ jobs:
             echo "::error::未找到 apksigner，无法校验 APK 证书 SHA-256 指纹。"
             exit 1
           fi
+          echo "使用 apksigner: ${APKSIGNER}"
 
           extract_cert_sha256() {
             local apk_path="$1"
@@ -205,15 +206,34 @@ jobs:
               echo "::error::apksigner 校验失败：${apk_path}" >&2
               return 1
             fi
-            digests="$(printf '%s\n' "$cert_out" \
-              | sed -nE 's/^Signer #[0-9]+ certificate SHA-256 digest:[[:space:]]*([0-9a-fA-F:]+)[[:space:]]*$/\1/p' \
-              | tr -d ':' \
-              | tr '[:upper:]' '[:lower:]' \
-              | sort -u)"
-            if [ -z "$digests" ] || printf '%s\n' "$digests" | grep -Evq '^[0-9a-f]{64}$'; then
-              echo "::error::无法从 ${apk_path} 提取有效的证书 SHA-256 指纹。" >&2
+            digests="$(printf '%s\n' "$cert_out" | python3 -c '
+          import re, sys
+
+          # 兼容 build-tools <= 36 ("Signer #1 certificate SHA-256 digest: ...")
+          # 以及 build-tools 37+ ("V2 Signer: certificate SHA-256 digest: ..." /
+          # "V3.0 Signer: certificate SHA-256 digest: ..." 等)，同时排除
+          # Source Stamp、public key、lineage 历史记录等非当前签名证书行。
+          pattern = re.compile(
+              r"^(?:Signer #\d+|V\d+(?:\.\d+)?(?:\s+[A-Za-z0-9._-]+)*\s+Signer(?:\s+#\d+)?:?)\s+certificate SHA-256 digest:\s*([0-9a-fA-F:]+)\s*$"
+          )
+          digests = set()
+          for line in sys.stdin:
+              m = pattern.match(line.rstrip("\r\n"))
+              if not m:
+                  continue
+              d = m.group(1).replace(":", "").lower()
+              if not re.fullmatch(r"[0-9a-f]{64}", d):
+                  sys.exit(2)
+              digests.add(d)
+          if not digests:
+              sys.exit(1)
+          for d in sorted(digests):
+              print(d)
+          ')" || {
+              echo "::error::无法从 ${apk_path} 提取有效的证书 SHA-256 指纹。apksigner 输出如下：" >&2
+              printf '%s\n' "$cert_out" >&2
               return 1
-            fi
+            }
             printf '%s\n' "$digests"
           }
 
