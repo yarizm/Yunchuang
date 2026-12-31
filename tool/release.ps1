@@ -38,7 +38,7 @@ try {
 
   $pubspecPath = Join-Path $root 'pubspec.yaml'
   $content = [IO.File]::ReadAllText($pubspecPath, [Text.UTF8Encoding]::new($false))
-  $match = [regex]::Match($content, '(?m)^version:\s*([^+\r\n]+)\+(\d+)\s*$')
+  $match = [regex]::Match($content, '(?m)^version:\s*([^+\r\n]+)\+(\d+)[ \t]*\r?$')
   if (-not $match.Success) {
     throw '无法在 pubspec.yaml 中解析 version: X.Y.Z+BUILD 行。'
   }
@@ -48,15 +48,15 @@ try {
   $nextBuild = if ($currentBuild -ge $todayBase) { $currentBuild + 1 } else { $todayBase }
 
   $newVersionLine = "version: $Version+$nextBuild"
-  $updated = [regex]::Replace(
-    $content,
-    '(?m)^version:\s*[^\r\n]+$',
-    $newVersionLine,
-    1
-  )
+  $replaceRegex = [regex]::new('(?m)^version:\s*[^\r\n]+(?=\r?$)')
+  $updated = $replaceRegex.Replace($content, $newVersionLine, 1)
+  if ($updated -eq $content) {
+    throw '未能更新 pubspec.yaml 中的 version 行。'
+  }
   [IO.File]::WriteAllText($pubspecPath, $updated, [Text.UTF8Encoding]::new($false))
 
   git add pubspec.yaml
+  if ($LASTEXITCODE -ne 0) { throw 'git add 失败。' }
   git commit -m "release: $tag"
   if ($LASTEXITCODE -ne 0) { throw 'git commit 失败。' }
 
