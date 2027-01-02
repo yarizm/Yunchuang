@@ -40,81 +40,91 @@ class TextCleanupSheet extends ConsumerWidget {
         constraints: BoxConstraints(
           maxHeight: MediaQuery.sizeOf(context).height * 0.84,
         ),
-        child: GlassContainer.stable(
-          borderRadius: 24,
-          color: theme.colorScheme.surface,
-          child: Material(
-            type: MaterialType.transparency,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
-                  child: Row(
+        child: ScaffoldMessenger(
+          child: ClipRRect(
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            child: Scaffold(
+              backgroundColor: Colors.transparent,
+              body: GlassContainer.stable(
+                borderRadius: 24,
+                color: theme.colorScheme.surface,
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(
-                        Icons.cleaning_services_outlined,
-                        size: 20,
-                        color: theme.colorScheme.primary,
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
+                        child: Row(
                           children: [
-                            Text(
-                              '文本净化与听书纠音',
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w700,
+                            Icon(
+                              Icons.cleaning_services_outlined,
+                              size: 20,
+                              color: theme.colorScheme.primary,
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    '文本净化与听书纠音',
+                                    style: theme.textTheme.titleMedium?.copyWith(
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                  Text(
+                                    '可分别作用于正文显示或听书发音，不修改原始书籍文件',
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: theme.colorScheme.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            Text(
-                              '可分别作用于正文显示或听书发音，不修改原始书籍文件',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: theme.colorScheme.onSurfaceVariant,
-                              ),
+                            FilledButton.tonalIcon(
+                              key: const Key('add-cleanup-rule-button'),
+                              onPressed: () => _openRuleEditor(context, ref),
+                              icon: const Icon(Icons.add_rounded, size: 18),
+                              label: const Text('新增'),
                             ),
                           ],
                         ),
                       ),
-                      FilledButton.tonalIcon(
-                        key: const Key('add-cleanup-rule-button'),
-                        onPressed: () => _openRuleEditor(context, ref),
-                        icon: const Icon(Icons.add_rounded, size: 18),
-                        label: const Text('新增'),
-                      ),
-                    ],
-                  ),
-                ),
-                const Divider(height: 1),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-                    children: [
-                      _buildPresetsSection(context, ref),
-                      if (bookId != null) ...[
-                        const SizedBox(height: 14),
-                        _buildRuleSection(
-                          context,
-                          ref,
-                          title: '本书专属（${bookTitle ?? '当前书籍'}）',
-                          emptyHint: '暂未给本书设置专属净化或听书纠音规则',
-                          rules: bookRules,
+                      const Divider(height: 1),
+                      Flexible(
+                        child: Builder(
+                          builder: (sheetCtx) => ListView(
+                            shrinkWrap: true,
+                            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                            children: [
+                              _buildPresetsSection(sheetCtx, ref),
+                              if (bookId != null) ...[
+                                const SizedBox(height: 14),
+                                _buildRuleSection(
+                                  sheetCtx,
+                                  ref,
+                                  title: '本书专属（${bookTitle ?? '当前书籍'}）',
+                                  emptyHint: '暂未给本书设置专属净化或听书纠音规则',
+                                  rules: bookRules,
+                                ),
+                              ],
+                              const SizedBox(height: 14),
+                              _buildRuleSection(
+                                sheetCtx,
+                                ref,
+                                title: '全局规则（所有书籍生效）',
+                                emptyHint: '暂未设置全局替换或听书纠音规则',
+                                rules: globalRules,
+                              ),
+                            ],
+                          ),
                         ),
-                      ],
-                      const SizedBox(height: 14),
-                      _buildRuleSection(
-                        context,
-                        ref,
-                        title: '全局规则（所有书籍生效）',
-                        emptyHint: '暂未设置全局替换或听书纠音规则',
-                        rules: globalRules,
                       ),
                     ],
                   ),
                 ),
-              ],
+              ),
             ),
           ),
         ),
@@ -152,13 +162,15 @@ class TextCleanupSheet extends ConsumerWidget {
                   final added = ref
                       .read(textCleanupRulesProvider.notifier)
                       .addPreset(preset);
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                      content: Text(
-                        added ? '已添加全局规则「${preset.name}」' : '该模板已存在',
+                  ScaffoldMessenger.of(context)
+                    ..hideCurrentSnackBar()
+                    ..showSnackBar(
+                      SnackBar(
+                        content: Text(
+                          added ? '已添加全局规则「${preset.name}」' : '该模板已存在',
+                        ),
                       ),
-                    ),
-                  );
+                    );
                 },
               ),
           ],
@@ -208,67 +220,88 @@ class TextCleanupSheet extends ConsumerWidget {
               elevation: 0,
               color: theme.colorScheme.surfaceContainerLow,
               child: ListTile(
-                contentPadding: const EdgeInsets.fromLTRB(14, 4, 8, 4),
-                title: Row(
-                  children: [
-                    Flexible(
-                      child: Text(
-                        rule.name,
+                contentPadding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+                title: Text(
+                  rule.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                subtitle: Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Wrap(
+                        spacing: 6,
+                        runSpacing: 4,
+                        children: [
+                          _ScopeBadge(scope: rule.scope),
+                          if (rule.isRegex)
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 1,
+                              ),
+                              decoration: BoxDecoration(
+                                color: theme.colorScheme.primaryContainer,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                '正则',
+                                style: theme.textTheme.labelSmall?.copyWith(
+                                  color: theme.colorScheme.onPrimaryContainer,
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                      const SizedBox(height: 3),
+                      Text(
+                        '「${rule.pattern}」→「${rule.replacement.isEmpty ? '删除' : rule.replacement}」',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                    const SizedBox(width: 6),
-                    _ScopeBadge(scope: rule.scope),
-                    if (rule.isRegex) ...[
-                      const SizedBox(width: 4),
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 6,
-                          vertical: 1,
-                        ),
-                        decoration: BoxDecoration(
-                          color: theme.colorScheme.primaryContainer,
-                          borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: Text(
-                          '正则',
-                          style: theme.textTheme.labelSmall?.copyWith(
-                            color: theme.colorScheme.onPrimaryContainer,
-                          ),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant,
                         ),
                       ),
                     ],
-                  ],
-                ),
-                subtitle: Text(
-                  '「${rule.pattern}」→「${rule.replacement.isEmpty ? '删除' : rule.replacement}」',
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: theme.colorScheme.onSurfaceVariant,
                   ),
                 ),
                 trailing: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    Switch(
-                      value: rule.enabled,
-                      onChanged: (value) => ref
-                          .read(textCleanupRulesProvider.notifier)
-                          .toggleRule(rule.id, value),
+                    Transform.scale(
+                      scale: 0.88,
+                      child: Switch(
+                        value: rule.enabled,
+                        onChanged: (value) => ref
+                            .read(textCleanupRulesProvider.notifier)
+                            .toggleRule(rule.id, value),
+                      ),
                     ),
                     IconButton(
                       tooltip: '编辑规则',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      padding: EdgeInsets.zero,
                       icon: const Icon(Icons.edit_outlined, size: 18),
                       onPressed: () =>
                           _openRuleEditor(context, ref, existing: rule),
                     ),
                     IconButton(
                       tooltip: '删除规则',
+                      visualDensity: VisualDensity.compact,
+                      constraints: const BoxConstraints(
+                        minWidth: 36,
+                        minHeight: 36,
+                      ),
+                      padding: EdgeInsets.zero,
                       icon: const Icon(Icons.delete_outline_rounded, size: 18),
                       onPressed: () => ref
                           .read(textCleanupRulesProvider.notifier)

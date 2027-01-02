@@ -74,6 +74,36 @@ void main() {
       ];
       expect(TextCleanupService.apply('原文不变', broken), '原文不变');
     });
+
+    test('applyWithOffsetMap 在删除注释与不等长替换后精确映射回原文字符偏移', () {
+      const rules = [
+        TextCleanupRule(
+          id: 'skip-brackets',
+          name: '跳过括号注',
+          pattern: r'【[^】]*】',
+          replacement: '',
+          isRegex: true,
+          scope: TextCleanupScope.tts,
+        ),
+        TextCleanupRule(
+          id: 'pronounce',
+          name: '扩写读音',
+          pattern: 'AI',
+          replacement: '人工智能',
+          scope: TextCleanupScope.tts,
+        ),
+      ];
+      const raw = '【注】第一句AI。第二句。';
+      final mapped = TextCleanupService.applyForTtsWithOffsetMap(raw, rules);
+      expect(mapped.text, '第一句人工智能。第二句。');
+      expect(mapped.spokenToRaw.length, mapped.text.length + 1);
+
+      final secondInSpoken = mapped.text.indexOf('第二句');
+      final secondInRaw = raw.indexOf('第二句');
+      expect(mapped.mapOffsetToRaw(0), raw.indexOf('第一句'));
+      expect(mapped.mapOffsetToRaw(secondInSpoken), secondInRaw);
+      expect(mapped.mapOffsetToRaw(mapped.text.length), raw.length);
+    });
   });
 
   group('TextCleanupRulesNotifier', () {

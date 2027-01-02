@@ -255,11 +255,20 @@ class _NoteEditorState extends ConsumerState<NoteEditor> {
 
     var bookTitle = '未知书籍';
     String? author;
+    String? chapterTitle;
     try {
-      final book = await ref.read(bookDaoProvider).getBookById(note.bookId);
+      final bookDao = ref.read(bookDaoProvider);
+      final book = await bookDao.getBookById(note.bookId);
       if (book != null) {
         bookTitle = book.title;
         author = book.author;
+      }
+      if (note.chapterId != null) {
+        final chapter = await bookDao.getChapterSummaryForBook(
+          note.bookId,
+          note.chapterId!,
+        );
+        chapterTitle = chapter?.title;
       }
     } catch (_) {
       // 书籍元数据读取失败时回退默认书名，不阻断书摘卡片展示。
@@ -274,6 +283,7 @@ class _NoteEditorState extends ConsumerState<NoteEditor> {
               : null,
       bookTitle: bookTitle,
       author: author,
+      chapterTitle: chapterTitle,
     );
   }
 

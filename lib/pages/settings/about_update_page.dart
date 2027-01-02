@@ -230,6 +230,11 @@ class _AboutUpdatePageState extends ConsumerState<AboutUpdatePage> {
                     MarkdownBody(
                       data: result.releaseNotes,
                       selectable: true,
+                      onTapLink: (_, href, __) {
+                        if (href != null && href.trim().isNotEmpty) {
+                          unawaited(_openUrlOrCopy(href, label: '链接'));
+                        }
+                      },
                     ),
                   ],
                   const SizedBox(height: 16),

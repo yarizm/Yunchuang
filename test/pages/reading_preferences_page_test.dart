@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -106,5 +107,38 @@ void main() {
     await tester.tap(find.byKey(const Key('reading-prefs-global-cleanup')));
     await tester.pumpAndSettle();
     expect(find.text('文本净化与听书纠音'), findsOneWidget);
+  });
+
+  testWidgets('hides Android-only volume-key page-turn switch on Windows',
+      (tester) async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    tester.view.physicalSize = const Size(520, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    final preferences = await SharedPreferences.getInstance();
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          sharedPreferencesProvider.overrideWithValue(preferences),
+        ],
+        child: const MaterialApp(home: ReadingPreferencesPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final scrollable = find.byType(Scrollable).first;
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('reading-prefs-tap-to-turn-page')),
+      300,
+      scrollable: scrollable,
+    );
+    expect(
+      find.byKey(const Key('reading-prefs-volume-key-turn-page')),
+      findsNothing,
+    );
   });
 }

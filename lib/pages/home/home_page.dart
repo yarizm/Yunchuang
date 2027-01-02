@@ -10,6 +10,7 @@ import '../../providers/book_import_progress.dart';
 import '../../providers/book_provider.dart';
 import '../../providers/book_source_provider.dart';
 import '../../providers/database_provider.dart';
+import '../../providers/note_provider.dart';
 import '../../providers/preferences_provider.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/book_drop_target.dart';
@@ -690,15 +691,28 @@ class HomePage extends ConsumerWidget {
       final result = await ref
           .read(bookSourceSyncServiceProvider)
           .syncAllEnabledSources();
+      if (!context.mounted) return;
       ref.invalidate(booksProvider);
       ref.invalidate(shelfBooksProvider);
       ref.invalidate(allReadingProgressProvider);
       ref.invalidate(bookSeriesProvider);
+      if (result.hasLocalChanges) {
+        ref.invalidate(allNotesProvider);
+        for (final outcome in result.outcomes) {
+          if (outcome.updated) {
+            ref.invalidate(notesForBookProvider(outcome.bookId));
+          }
+        }
+      }
       messenger.showSnackBar(SnackBar(content: Text(result.summary)));
     } on UnimplementedError {
-      ref.invalidate(shelfBooksProvider);
+      if (context.mounted) {
+        ref.invalidate(shelfBooksProvider);
+      }
     } catch (error) {
-      messenger.showSnackBar(SnackBar(content: Text('检查在线更新失败：$error')));
+      if (context.mounted) {
+        messenger.showSnackBar(SnackBar(content: Text('检查在线更新失败：$error')));
+      }
     }
   }
 
@@ -715,6 +729,7 @@ class HomePage extends ConsumerWidget {
       final outcome = await ref
           .read(bookSourceSyncServiceProvider)
           .syncLocalBookById(book.id);
+      if (!context.mounted) return;
       if (outcome == null) {
         messenger
           ..hideCurrentSnackBar()
@@ -725,6 +740,10 @@ class HomePage extends ConsumerWidget {
       ref.invalidate(shelfBooksProvider);
       ref.invalidate(allReadingProgressProvider);
       ref.invalidate(bookSeriesProvider);
+      if (outcome.updated) {
+        ref.invalidate(allNotesProvider);
+        ref.invalidate(notesForBookProvider(book.id));
+      }
       final message = outcome.updated
           ? '《${book.title}》已更新'
               '${outcome.addedChapters > 0 ? '，新增 ${outcome.addedChapters} 章' : ''}'
@@ -734,9 +753,11 @@ class HomePage extends ConsumerWidget {
         ..hideCurrentSnackBar()
         ..showSnackBar(SnackBar(content: Text(message)));
     } catch (error) {
-      messenger
-        ..hideCurrentSnackBar()
-        ..showSnackBar(SnackBar(content: Text('更新失败：$error')));
+      if (context.mounted) {
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(SnackBar(content: Text('更新失败：$error')));
+      }
     }
   }
 

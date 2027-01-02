@@ -446,11 +446,19 @@ class BookService {
     final bytes = serialized.bytes;
     final fileHash = serialized.fileHash;
 
-    // 备份恢复后本地已有同一份书、只是同步状态未随备份导出时，直接复用已有书籍避免重复导入。
+    // 备份恢复或目录重导后本地已有同一份书、只是同步状态未关联或补齐了封面/元信息时，复用已有书籍并按需回填缺失元数据。
     if (existingBookId == null) {
       final duplicateByHash = await _bookDao.getBookByFileHash(fileHash);
       if (duplicateByHash != null) {
-        return duplicateByHash;
+        return _backfillStructuredMetadata(
+          duplicateByHash,
+          author: safeAuthor,
+          description: description,
+          seriesName: safeSeriesName,
+          seriesIndex: seriesIndex,
+          coverBytes: coverBytes,
+          coverExtension: coverExtension,
+        );
       }
     } else {
       final existingCheck = await _bookDao.getBookById(existingBookId);
@@ -459,27 +467,29 @@ class BookService {
       }
     }
 
-    final appDir = await _appDirectoryProvider();
-    final booksDir = Directory(p.join(appDir.path, 'books'));
-    if (!await booksDir.exists()) {
-      await booksDir.create(recursive: true);
-    }
-    final destPath = p.join(booksDir.path, '${_uuid.v4()}.txt');
-    await File(destPath).writeAsBytes(bytes, flush: true);
-
+    String? destPath;
     String? savedCoverPath;
-    if (coverBytes != null && coverBytes.isNotEmpty) {
-      final ext = _sanitizeImageExtension(coverExtension);
-      final coversDir = Directory(p.join(appDir.path, 'covers'));
-      if (!await coversDir.exists()) {
-        await coversDir.create(recursive: true);
-      }
-      final coverDest = p.join(coversDir.path, '${_uuid.v4()}.$ext');
-      await File(coverDest).writeAsBytes(coverBytes, flush: true);
-      savedCoverPath = coverDest;
-    }
-
     try {
+      final appDir = await _appDirectoryProvider();
+      final booksDir = Directory(p.join(appDir.path, 'books'));
+      if (!await booksDir.exists()) {
+        await booksDir.create(recursive: true);
+      }
+      final nextDestPath = p.join(booksDir.path, '${_uuid.v4()}.txt');
+      destPath = nextDestPath;
+      await File(nextDestPath).writeAsBytes(bytes, flush: true);
+
+      if (coverBytes != null && coverBytes.isNotEmpty) {
+        final ext = _sanitizeImageExtension(coverExtension);
+        final coversDir = Directory(p.join(appDir.path, 'covers'));
+        if (!await coversDir.exists()) {
+          await coversDir.create(recursive: true);
+        }
+        final coverDest = p.join(coversDir.path, '${_uuid.v4()}.$ext');
+        savedCoverPath = coverDest;
+        await File(coverDest).writeAsBytes(coverBytes, flush: true);
+      }
+
       final chapterFactories = _chapterFactoriesFor(
         normalizedChapters,
         format: 'txt',
@@ -516,7 +526,7 @@ class BookService {
                 : const Value.absent(),
             coverPath:
                 shouldSetCover ? Value(savedCoverPath) : const Value.absent(),
-            filePath: Value(destPath),
+            filePath: Value(nextDestPath),
             format: const Value('txt'),
             fileSize: Value(bytes.length),
             fileHash: Value(fileHash),
@@ -545,7 +555,7 @@ class BookService {
           seriesName: Value(safeSeriesName),
           seriesIndex: Value(seriesIndex),
           coverPath: Value(savedCoverPath),
-          filePath: Value(destPath),
+          filePath: Value(nextDestPath),
           format: const Value('txt'),
           fileSize: Value(bytes.length),
           fileHash: Value(fileHash),
@@ -554,7 +564,77 @@ class BookService {
       );
       return (await _bookDao.getBookById(bookId))!;
     } catch (_) {
-      await _deleteFileBestEffort(destPath);
+      if (destPath != null) {
+        await _deleteFileBestEffort(destPath);
+      }
+      if (savedCoverPath != null) {
+        await _deleteFileBestEffort(savedCoverPath);
+      }
+      rethrow;
+    }
+  }
+
+  Future<Book> _backfillStructuredMetadata(
+    Book existing, {
+    required String author,
+    required String? description,
+    required String? seriesName,
+    required double? seriesIndex,
+    required Uint8List? coverBytes,
+    required String? coverExtension,
+  }) async {
+    final shouldSetCover = coverBytes != null &&
+        coverBytes.isNotEmpty &&
+        (existing.coverPath == null || existing.coverPath!.isEmpty);
+    final shouldSetAuthor = author.isNotEmpty && existing.author.trim().isEmpty;
+    final shouldSetDescription = description != null &&
+        description.trim().isNotEmpty &&
+        (existing.description == null || existing.description!.trim().isEmpty);
+    final shouldSetSeries = seriesName != null &&
+        (existing.seriesName == null || existing.seriesName!.trim().isEmpty);
+
+    if (!shouldSetCover &&
+        !shouldSetAuthor &&
+        !shouldSetDescription &&
+        !shouldSetSeries) {
+      return existing;
+    }
+
+    String? savedCoverPath;
+    try {
+      if (shouldSetCover) {
+        final appDir = await _appDirectoryProvider();
+        final coversDir = Directory(p.join(appDir.path, 'covers'));
+        if (!await coversDir.exists()) {
+          await coversDir.create(recursive: true);
+        }
+        final ext = _sanitizeImageExtension(coverExtension);
+        final coverDest = p.join(coversDir.path, '${_uuid.v4()}.$ext');
+        savedCoverPath = coverDest;
+        await File(coverDest).writeAsBytes(coverBytes, flush: true);
+      }
+
+      await _bookDao.updateBook(
+        existing.toCompanion(true).copyWith(
+              author:
+                  shouldSetAuthor ? Value(author) : Value(existing.author),
+              description: shouldSetDescription
+                  ? Value(description)
+                  : Value(existing.description),
+              seriesName: shouldSetSeries
+                  ? Value(seriesName)
+                  : Value(existing.seriesName),
+              seriesIndex: shouldSetSeries && seriesIndex != null
+                  ? Value(seriesIndex)
+                  : Value(existing.seriesIndex),
+              coverPath: savedCoverPath != null
+                  ? Value(savedCoverPath)
+                  : Value(existing.coverPath),
+              updatedAt: Value(DateTime.now()),
+            ),
+      );
+      return (await _bookDao.getBookById(existing.id)) ?? existing;
+    } catch (_) {
       if (savedCoverPath != null) {
         await _deleteFileBestEffort(savedCoverPath);
       }

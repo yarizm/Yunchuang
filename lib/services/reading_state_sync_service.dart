@@ -833,6 +833,13 @@ class ReadingStateSyncService {
           mergedDeleted,
           now: now,
         );
+        if (hash != null && hash.isNotEmpty && hash != syncKey) {
+          await _tombstoneStore.saveBookTombstones(
+            hash,
+            const {},
+            now: now,
+          );
+        }
       }
 
       final sortedMergedNotes = mergedNotesByKey.values.toList()

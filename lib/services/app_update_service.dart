@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:dio/dio.dart';
@@ -221,28 +222,45 @@ class AppUpdateService {
         return opened == true;
       }
       if (_isWindows) {
-        await Process.start(
-          'rundll32',
-          ['url.dll,FileProtocolHandler', trimmed],
-          mode: ProcessStartMode.detached,
-        );
-        return true;
+        final result = await Process.run(
+          'powershell',
+          const [
+            '-NoProfile',
+            '-NonInteractive',
+            '-WindowStyle',
+            'Hidden',
+            '-Command',
+            r'Start-Process -FilePath $env:YUNCHUANG_OPEN_URL',
+          ],
+          environment: {'YUNCHUANG_OPEN_URL': trimmed},
+        ).timeout(const Duration(seconds: 10));
+        return result.exitCode == 0;
       }
       if (Platform.isMacOS) {
-        await Process.start('open', [trimmed], mode: ProcessStartMode.detached);
-        return true;
+        return await _launchDesktopUrlCommand('open', trimmed);
       }
       if (Platform.isLinux) {
-        await Process.start(
-          'xdg-open',
-          [trimmed],
-          mode: ProcessStartMode.detached,
-        );
-        return true;
+        return await _launchDesktopUrlCommand('xdg-open', trimmed);
       }
       return false;
     } catch (_) {
       return false;
+    }
+  }
+
+  Future<bool> _launchDesktopUrlCommand(String executable, String url) async {
+    final process = await Process.start(executable, [url]);
+    unawaited(process.stdin.close());
+    unawaited(process.stdout.drain<void>());
+    unawaited(process.stderr.drain<void>());
+    try {
+      final code = await process.exitCode.timeout(
+        const Duration(milliseconds: 600),
+      );
+      return code == 0;
+    } on TimeoutException {
+      // 外部打开命令仍在拉起浏览器进程，视为已交由系统处理。
+      return true;
     }
   }
 

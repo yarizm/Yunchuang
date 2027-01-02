@@ -557,4 +557,174 @@ void main() {
         tombstoneStore.tombstonesForBook(logicalKey, now: clock);
     expect(tombstonesAfterRecreate, isEmpty);
   });
+
+  test('syncLocalBookById 默认跳过当前正在阅读的书籍，仅在 allowActiveBook=true 时允许同步',
+      () async {
+    final store = BookSourceStore(prefs);
+    final adapter = _FakeAdapter(BookSourceType.github);
+    const config = BookSourceConfig(
+      id: 'gh-active',
+      type: BookSourceType.github,
+      name: '活动书仓库',
+      url: 'owner/active-repo',
+    );
+    await store.saveConfigs([config]);
+
+    const sourceKey = 'github:owner/active-repo::正在看的书';
+    adapter.books = const [
+      RemoteBookItem(
+        sourceId: 'gh-active',
+        sourceType: BookSourceType.github,
+        sourceKey: sourceKey,
+        title: '正在看的书',
+        kind: RemoteBookKind.structuredChapters,
+        chapters: [
+          RemoteChapterRef(
+            path: '01.md',
+            fallbackTitle: '第一章',
+            versionToken: 'v1',
+          ),
+        ],
+      ),
+    ];
+    adapter.chapterBodies['01.md'] = '# 第一章\n\n初始正文。';
+
+    int? activeBookId;
+    final service = BookSourceSyncService(
+      adapters: {BookSourceType.github: adapter},
+      bookDao: bookDao,
+      bookService: bookService,
+      store: store,
+      isBookActive: (id) => id == activeBookId,
+    );
+
+    final initial = await service.syncSource(config);
+    final bookId = initial.outcomes.single.bookId;
+    activeBookId = bookId;
+
+    // 远端新增第二章
+    adapter.books = const [
+      RemoteBookItem(
+        sourceId: 'gh-active',
+        sourceType: BookSourceType.github,
+        sourceKey: sourceKey,
+        title: '正在看的书',
+        kind: RemoteBookKind.structuredChapters,
+        chapters: [
+          RemoteChapterRef(
+            path: '01.md',
+            fallbackTitle: '第一章',
+            versionToken: 'v1',
+          ),
+          RemoteChapterRef(
+            path: '02.md',
+            fallbackTitle: '第二章',
+            versionToken: 'v2',
+          ),
+        ],
+      ),
+    ];
+    adapter.chapterBodies['02.md'] = '# 第二章\n\n新增正文。';
+
+    // 默认调用必须拦截正在阅读的书，避免后台悄悄替换章节导致阅读器崩溃
+    await expectLater(
+      () => service.syncLocalBookById(bookId),
+      throwsA(
+        isA<BookSourceException>().having(
+          (e) => e.message,
+          'message',
+          contains('正在阅读'),
+        ),
+      ),
+    );
+    expect((await bookDao.getChapterSummariesForBook(bookId)).length, 1);
+
+    // 阅读器内用户主动追更传入 allowActiveBook: true 后正常拉取
+    final allowed = await service.syncLocalBookById(
+      bookId,
+      allowActiveBook: true,
+    );
+    expect(allowed, isNotNull);
+    expect(allowed!.updated, isTrue);
+    expect(allowed.addedChapters, 1);
+    expect((await bookDao.getChapterSummariesForBook(bookId)).length, 2);
+  });
+
+  test('syncLocalBookById 通过书名回退匹配变更后的 sourceKey 时原地更新且不产生重复书籍',
+      () async {
+    final store = BookSourceStore(prefs);
+    final adapter = _FakeAdapter(BookSourceType.github);
+    const config = BookSourceConfig(
+      id: 'gh-rename',
+      type: BookSourceType.github,
+      name: '分支变更仓库',
+      url: 'owner/rename-repo',
+    );
+    await store.saveConfigs([config]);
+
+    const oldKey = 'gh|owner/rename-repo|master||迁徙之书';
+    const newKey = 'gh|owner/rename-repo|main||迁徙之书';
+    adapter.books = const [
+      RemoteBookItem(
+        sourceId: 'gh-rename',
+        sourceType: BookSourceType.github,
+        sourceKey: oldKey,
+        title: '迁徙之书',
+        kind: RemoteBookKind.structuredChapters,
+        chapters: [
+          RemoteChapterRef(
+            path: '01.md',
+            fallbackTitle: '第一章',
+            versionToken: 'v1',
+          ),
+        ],
+      ),
+    ];
+    adapter.chapterBodies['01.md'] = '# 第一章\n\n旧分支内容。';
+
+    final service = BookSourceSyncService(
+      adapters: {BookSourceType.github: adapter},
+      bookDao: bookDao,
+      bookService: bookService,
+      store: store,
+    );
+    final first = await service.syncSource(config);
+    final bookId = first.outcomes.single.bookId;
+
+    // 远端切换默认分支导致 sourceKey 变化，但书名一致且新增第 2 章
+    adapter.books = const [
+      RemoteBookItem(
+        sourceId: 'gh-rename',
+        sourceType: BookSourceType.github,
+        sourceKey: newKey,
+        title: '迁徙之书',
+        kind: RemoteBookKind.structuredChapters,
+        chapters: [
+          RemoteChapterRef(
+            path: '01.md',
+            fallbackTitle: '第一章',
+            versionToken: 'v1',
+          ),
+          RemoteChapterRef(
+            path: '02.md',
+            fallbackTitle: '第二章',
+            versionToken: 'v2',
+          ),
+        ],
+      ),
+    ];
+    adapter.chapterBodies['02.md'] = '# 第二章\n\n新分支新增章。';
+
+    final outcome = await service.syncLocalBookById(bookId);
+    expect(outcome, isNotNull);
+    expect(outcome!.bookId, bookId);
+    expect(outcome.updated, isTrue);
+
+    final allBooks = await bookDao.getAllBooks();
+    expect(allBooks, hasLength(1));
+    expect((await bookDao.getChapterSummariesForBook(bookId)).length, 2);
+    final states = store.loadAllBookStates();
+    expect(states.containsKey(oldKey), isFalse);
+    expect(states[newKey]?.bookId, bookId);
+  });
 }

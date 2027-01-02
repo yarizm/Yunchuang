@@ -157,7 +157,7 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
           _chapters = updated;
           _rebuildChapterMaps();
           if (_chapters.isNotEmpty) {
-            _previewChapterIndex = _previewChapterIndex
+            _previewChapterIndex = widget.controller.currentChapterIndex
                 .clamp(0, _chapters.length - 1)
                 .toInt();
           } else {
@@ -170,6 +170,8 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
             ];
           }
         });
+        unawaited(_loadBookmarks());
+        unawaited(_loadNotes());
       }
     } finally {
       if (mounted) {

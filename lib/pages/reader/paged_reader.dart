@@ -194,6 +194,16 @@ class _PagedReaderState extends State<PagedReader> {
     final col = _activeTwoColumn ? spreadIndex * 2 : spreadIndex;
     return col.clamp(0, _pageOffsets.length - 1);
   }
+
+  int _lastColumnOfSpread(int spreadIndex) {
+    if (_pageOffsets.isEmpty) return 0;
+    final first = _firstColumnOfSpread(spreadIndex);
+    if (!_activeTwoColumn) return first;
+    return math.min(first + 1, _pageOffsets.length - 1);
+  }
+
+  double _cacheWidth = 0;
+  bool _cacheTwoColumn = false;
   DateTime? _lastAdvanceBeyondLastAt;
   DateTime? _lastRetreatBeforeFirstAt;
   Timer? _chapterBoundaryTimer;
@@ -236,13 +246,7 @@ class _PagedReaderState extends State<PagedReader> {
   /// 段落文本（含缩进前缀）→ 行盒。宽度或排版样式变化时清空。
   final Map<String, List<LineBox>> _paragraphLineCache = {};
 
-  double get currentPosition {
-    if (_pageOffsets.isEmpty || widget.content.isEmpty) return 0.0;
-    return (_pageOffsets[_currentPage] / widget.content.length).clamp(
-      0.0,
-      1.0,
-    );
-  }
+  double get currentPosition => _positionForPage(_currentPage);
 
   @override
   void initState() {
@@ -404,17 +408,19 @@ class _PagedReaderState extends State<PagedReader> {
 
     try {
       final useTwoColumns = _shouldUseTwoColumns(width);
-      if (_pageWidth != width || _activeTwoColumn != useTwoColumns) {
+      // 必须在修改 _activeTwoColumn 之前读取当前锚点，避免 2栏 <-> 1栏 切换时位置折半。
+      final anchor =
+          _pageOffsets.isEmpty ? widget.initialPosition : currentPosition;
+      if (_cacheWidth != width || _cacheTwoColumn != useTwoColumns) {
         _paragraphLineCache.clear();
+        _cacheWidth = width;
+        _cacheTwoColumn = useTwoColumns;
       }
 
       _pageHeight = height;
       _pageWidth = width;
       _lastPageTopPadding = topPadding;
-      _activeTwoColumn = useTwoColumns;
 
-      final anchor =
-          _pageOffsets.isEmpty ? widget.initialPosition : currentPosition;
       final nextPages = await _paginateContentAsync(
         _pageWidth,
         _pageHeight,
@@ -432,6 +438,7 @@ class _PagedReaderState extends State<PagedReader> {
         return;
       }
 
+      _activeTwoColumn = useTwoColumns;
       _pages = nextPages;
       _pageOffsets = nextPages.isEmpty
           ? const [0]
@@ -444,6 +451,7 @@ class _PagedReaderState extends State<PagedReader> {
 
       setState(() {});
       widget.onPaginated?.call(List.unmodifiable(_pageOffsets));
+      widget.onPageChanged?.call(_lastColumnOfSpread(startPage));
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted && _pageController.hasClients) {
           _pageController.jumpToPage(startPage);
@@ -1254,11 +1262,13 @@ class _PagedReaderState extends State<PagedReader> {
             : mediaSize.height;
         final pageHeight = math.max(1.0, height - _pageIndicatorReserve);
 
-        if (_needsPageCompute(width, pageHeight)) {
+        final needsRecompute = _needsPageCompute(width, pageHeight);
+        if (needsRecompute) {
           _scheduleComputePages(width, pageHeight);
         }
 
-        if (_pageOffsets.isEmpty) {
+        if (_pageOffsets.isEmpty ||
+            _activeTwoColumn != _shouldUseTwoColumns(width)) {
           return const Center(child: CircularProgressIndicator());
         }
 
@@ -1303,7 +1313,7 @@ class _PagedReaderState extends State<PagedReader> {
                             _currentPage = page;
                           }
                           widget.onPageChanged
-                              ?.call(_firstColumnOfSpread(page));
+                              ?.call(_lastColumnOfSpread(page));
                           widget.onPositionChanged
                               ?.call(_positionForPage(page));
                         },

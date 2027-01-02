@@ -4,9 +4,11 @@ import 'dart:isolate';
 
 import 'package:drift/drift.dart' show Value;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path/path.dart' as p;
 
 import '../../database/app_database.dart';
 import '../../parsers/epub_parser.dart';
+import '../../parsers/markdown_parser.dart';
 import '../../parsers/pdf_parser.dart';
 import '../../parsers/txt_parser.dart';
 import '../../providers/database_provider.dart';
@@ -132,8 +134,16 @@ class ReaderDataLoader implements ReaderDataSource {
         book.filePath,
         normalizeToUtf8: true,
       );
-      final parsedChapters =
-          await Isolate.run(() => TxtParser.parseChapters(text));
+      final ext = p.extension(book.filePath).toLowerCase();
+      final parsedChapters = (ext == '.md' || ext == '.markdown')
+          ? (await Isolate.run(
+              () => MarkdownParser.parseSingleFile(
+                text,
+                fallbackTitle: book.title,
+              ),
+            ))
+              .chapters
+          : await Isolate.run(() => TxtParser.parseChapters(text));
       return rebuildChapters(book.id, parsedChapters);
     } else if (book.format == 'epub') {
       final cached = await _ref

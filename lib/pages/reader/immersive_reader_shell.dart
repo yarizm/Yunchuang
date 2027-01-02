@@ -229,25 +229,38 @@ class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
         final size = renderObject is RenderBox && renderObject.hasSize
             ? renderObject.size
             : Size.zero;
-        final action = _resolveTapZoneAction(end, size);
-        switch (action) {
-          case _TapZoneAction.previous:
-            scheduleMicrotask(() {
-              if (mounted && !widget.controller.toolbarVisible) {
-                widget.onTapLeftZone?.call();
-              }
-            });
-          case _TapZoneAction.next:
-            scheduleMicrotask(() {
-              if (mounted && !widget.controller.toolbarVisible) {
-                widget.onTapRightZone?.call();
-              }
-            });
-          case _TapZoneAction.toolbar:
-            _showToolbar();
-        }
+        _dispatchTapAtLocalPosition(end, size);
       }
     }
+  }
+
+  void _dispatchTapAtLocalPosition(Offset localPos, Size size) {
+    final action = _resolveTapZoneAction(localPos, size);
+    switch (action) {
+      case _TapZoneAction.previous:
+        scheduleMicrotask(() {
+          if (mounted && !widget.controller.toolbarVisible) {
+            widget.onTapLeftZone?.call();
+          }
+        });
+      case _TapZoneAction.next:
+        scheduleMicrotask(() {
+          if (mounted && !widget.controller.toolbarVisible) {
+            widget.onTapRightZone?.call();
+          }
+        });
+      case _TapZoneAction.toolbar:
+        _showToolbar();
+    }
+  }
+
+  void _handleBrightnessZoneTapUp(TapUpDetails details) {
+    if (widget.controller.toolbarVisible) return;
+    if (_isExcludedReaderTap(details.globalPosition)) return;
+    final renderObject = context.findRenderObject();
+    if (renderObject is! RenderBox || !renderObject.hasSize) return;
+    final localPos = renderObject.globalToLocal(details.globalPosition);
+    _dispatchTapAtLocalPosition(localPos, renderObject.size);
   }
 
   _TapZoneAction _resolveTapZoneAction(Offset localPos, Size size) {
@@ -801,6 +814,7 @@ class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
                 width: 32,
                 child: GestureDetector(
                   behavior: HitTestBehavior.opaque,
+                  onTapUp: _handleBrightnessZoneTapUp,
                   onVerticalDragStart: _handleBrightnessDragStart,
                   onVerticalDragUpdate: _handleBrightnessDragUpdate,
                   onVerticalDragEnd: _handleBrightnessDragEnd,

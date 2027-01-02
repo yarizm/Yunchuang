@@ -228,13 +228,27 @@ class BookWikiStore {
     final all = _loadAll();
     final list = [...(all[bookId] ?? const <BookWikiEntry>[])];
 
-    // 若未指定 id，按同名（忽略大小写）更新已有词条，避免重复建卡。
+    bool isVisibleForCaller(BookWikiEntry entry) {
+      if (createdUnderFullBook) return true;
+      if (entry.createdUnderFullBook) return false;
+      if (recordedChapterIndex != null &&
+          entry.recordedChapterIndex != null &&
+          entry.recordedChapterIndex! > recordedChapterIndex) {
+        return false;
+      }
+      return true;
+    }
+
+    // 若未指定 id，仅按同名（忽略大小写）更新当前可见边界内的已有词条，
+    // 绝不与被防剧透隐藏的后续章节/全书词条合并，防止泄露未读出处或覆盖高进度档案。
     int existingIndex = -1;
     if (id != null && id.isNotEmpty) {
       existingIndex = list.indexWhere((e) => e.id == id);
     } else {
       final lower = trimmedName.toLowerCase();
-      existingIndex = list.indexWhere((e) => e.name.toLowerCase() == lower);
+      existingIndex = list.indexWhere(
+        (e) => e.name.toLowerCase() == lower && isVisibleForCaller(e),
+      );
     }
 
     final existing = existingIndex >= 0 ? list[existingIndex] : null;
@@ -244,18 +258,33 @@ class BookWikiStore {
         .toSet()
         .toList(growable: false);
 
-    // 合并来源出处（按 title + chapterId + snippet 去重）。
+    // 合并来源出处（按 title + chapterId + snippet 去重）；仅从对当前边界可见的旧词条继承出处。
+    final canInheritExistingRefs =
+        existing != null && sourceReferences.isEmpty && isVisibleForCaller(existing);
     final mergedRefs = <AiSourceReference>[];
     final seenRefKeys = <String>{};
     for (final ref in [
       ...sourceReferences,
-      if (existing != null && sourceReferences.isEmpty)
-        ...existing.sourceReferences,
+      if (canInheritExistingRefs) ...existing.sourceReferences,
     ]) {
       final key = '${ref.chapterId}:${ref.title}:${ref.snippet}';
       if (seenRefKeys.add(key)) {
         mergedRefs.add(ref);
       }
+    }
+
+    // 保守处理边界：若显式编辑已有词条，不因传入更早章节而放宽其防剧透边界。
+    final effectiveFullBook = createdUnderFullBook ||
+        (existing != null && existing.createdUnderFullBook);
+    int? effectiveChapterIndex = recordedChapterIndex ?? existing?.recordedChapterIndex;
+    String? effectiveChapterTitle =
+        recordedChapterTitle ?? existing?.recordedChapterTitle;
+    if (existing != null &&
+        existing.recordedChapterIndex != null &&
+        effectiveChapterIndex != null &&
+        existing.recordedChapterIndex! > effectiveChapterIndex) {
+      effectiveChapterIndex = existing.recordedChapterIndex;
+      effectiveChapterTitle = existing.recordedChapterTitle ?? effectiveChapterTitle;
     }
 
     final next = BookWikiEntry(
@@ -265,12 +294,10 @@ class BookWikiStore {
       category: category,
       summary: summary.trim(),
       aliases: cleanAliases,
-      recordedChapterIndex:
-          recordedChapterIndex ?? existing?.recordedChapterIndex,
-      recordedChapterTitle:
-          recordedChapterTitle ?? existing?.recordedChapterTitle,
+      recordedChapterIndex: effectiveChapterIndex,
+      recordedChapterTitle: effectiveChapterTitle,
       sourceReferences: mergedRefs,
-      createdUnderFullBook: createdUnderFullBook,
+      createdUnderFullBook: effectiveFullBook,
       updatedAt: _now().toUtc(),
     );
 

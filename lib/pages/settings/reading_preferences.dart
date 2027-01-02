@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/preferences_provider.dart';
@@ -288,6 +289,12 @@ class ReadingPreferencesPage extends ConsumerWidget {
                   child: SegmentedButton<String>(
                     key: const Key('reading-prefs-two-column-mode'),
                     showSelectedIcon: false,
+                    style: const ButtonStyle(
+                      visualDensity: VisualDensity.compact,
+                      padding: WidgetStatePropertyAll(
+                        EdgeInsets.symmetric(horizontal: 6),
+                      ),
+                    ),
                     segments: const [
                       ButtonSegment(value: 'off', label: Text('单栏')),
                       ButtonSegment(value: 'auto', label: Text('宽屏双栏')),
@@ -338,6 +345,12 @@ class ReadingPreferencesPage extends ConsumerWidget {
                     child: SegmentedButton<String>(
                       key: const Key('reading-prefs-tap-zone-mode'),
                       showSelectedIcon: false,
+                      style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                        padding: WidgetStatePropertyAll(
+                          EdgeInsets.symmetric(horizontal: 6),
+                        ),
+                      ),
                       segments: const [
                         ButtonSegment(value: 'standard', label: Text('左右')),
                         ButtonSegment(value: 'oneHandNext', label: Text('单手')),
@@ -349,29 +362,32 @@ class ReadingPreferencesPage extends ConsumerWidget {
                     ),
                   ),
                 ],
-                const Divider(height: 24),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text('音量键翻页', style: theme.textTheme.titleSmall),
-                          const SizedBox(height: 4),
-                          Text(
-                            '阅读时用音量加/减键上下翻页（听书播放期间自动交还音量控制）',
-                            style: theme.textTheme.bodySmall,
-                          ),
-                        ],
+                if (!kIsWeb &&
+                    defaultTargetPlatform == TargetPlatform.android) ...[
+                  const Divider(height: 24),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text('音量键翻页', style: theme.textTheme.titleSmall),
+                            const SizedBox(height: 4),
+                            Text(
+                              '阅读时用音量加/减键上下翻页（听书播放期间自动交还音量控制）',
+                              style: theme.textTheme.bodySmall,
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
-                    Switch(
-                      key: const Key('reading-prefs-volume-key-turn-page'),
-                      value: prefs.volumeKeyTurnPage,
-                      onChanged: notifier.updateVolumeKeyTurnPage,
-                    ),
-                  ],
-                ),
+                      Switch(
+                        key: const Key('reading-prefs-volume-key-turn-page'),
+                        value: prefs.volumeKeyTurnPage,
+                        onChanged: notifier.updateVolumeKeyTurnPage,
+                      ),
+                    ],
+                  ),
+                ],
                 const Divider(height: 24),
                 Row(
                   children: [

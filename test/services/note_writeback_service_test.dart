@@ -244,4 +244,100 @@ void main() {
       throwsA(isA<BookSourceException>()),
     );
   });
+
+  test('无令牌 SilverBullet 不支持回写；末尾斜杠与 . 路径被拦截', () async {
+    expect(
+      NoteWritebackService.supportsWriteback(
+        const BookSourceConfig(
+          id: 'sb-no-token',
+          type: BookSourceType.silverbullet,
+          name: '未填令牌站点',
+          url: 'https://notes.example.com',
+        ),
+      ),
+      isFalse,
+    );
+
+    final service = NoteWritebackService();
+    const source = BookSourceConfig(
+      id: 'sb-1',
+      type: BookSourceType.silverbullet,
+      name: '站点',
+      url: 'https://notes.example.com',
+      token: 'tok',
+    );
+    for (final badPath in ['ReadingNotes/', '.', 'ReadingNotes/./a.md', 'a//b.md']) {
+      await expectLater(
+        () => service.syncBookNotes(
+          source: source,
+          book: sampleBook,
+          rows: sampleRows,
+          remotePath: badPath,
+        ),
+        throwsA(isA<BookSourceException>()),
+      );
+    }
+  });
+
+  test('YAML Frontmatter 正确转义换行符且 GitHub 遇到同名目录返回明确错误', () async {
+    final multilineBook = Book(
+      id: 2,
+      title: '第一行\n第二行\t"书名"',
+      author: '作者\r\n换名',
+      filePath: '/tmp/b2.txt',
+      format: 'txt',
+      fileSize: 100,
+      createdAt: DateTime.utc(2026, 12, 1),
+      updatedAt: DateTime.utc(2026, 12, 1),
+    );
+    final md = NoteWritebackService.buildBookNotesMarkdown(
+      book: multilineBook,
+      rows: sampleRows,
+      syncedAt: DateTime.utc(2026, 12, 31, 12, 0),
+    );
+    expect(md, contains(r'book: "第一行 第二行 \"书名\""'));
+    expect(md, contains(r'author: "作者 换名"'));
+    expect(md, isNot(contains('book: "第一行\n')));
+
+    final dio = Dio(BaseOptions(validateStatus: (_) => true));
+    dio.httpClientAdapter = _MockAdapter((options) async {
+      if (options.method == 'GET' && options.path.contains('/contents/')) {
+        return ResponseBody.fromString(
+          jsonEncode([
+            {'name': 'child.md', 'type': 'file'},
+          ]),
+          200,
+          headers: {
+            Headers.contentTypeHeader: ['application/json'],
+          },
+        );
+      }
+      return ResponseBody.fromString('not found', 404);
+    });
+
+    final service = NoteWritebackService(dio: dio);
+    const source = BookSourceConfig(
+      id: 'gh-dir',
+      type: BookSourceType.github,
+      name: '仓库',
+      url: 'u/r',
+      branch: 'main',
+      token: 'ghp_tok',
+    );
+    await expectLater(
+      () => service.syncBookNotes(
+        source: source,
+        book: sampleBook,
+        rows: sampleRows,
+        remotePath: 'ReadingNotes/conflict.md',
+      ),
+      throwsA(
+        isA<BookSourceException>().having(
+          (e) => e.message,
+          'message',
+          contains('目录同名'),
+        ),
+      ),
+    );
+  });
 }

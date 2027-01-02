@@ -151,8 +151,16 @@ class BookSourceStore {
     }
   }
 
-  Future<void> saveBookState(BookSourceBookState state) async {
+  Future<void> saveBookState(
+    BookSourceBookState state, {
+    String? replaceKey,
+  }) async {
     final all = loadAllBookStates();
+    if (replaceKey != null &&
+        replaceKey.isNotEmpty &&
+        replaceKey != state.sourceKey) {
+      all.remove(replaceKey);
+    }
     all[state.sourceKey] = state;
     await _saveAllBookStates(all);
   }
@@ -528,11 +536,15 @@ class BookSourceSyncService {
   Future<BookSourceSyncBookOutcome?> syncLocalBookById(
     int bookId, {
     bool clearBadgeOnSync = false,
+    bool allowActiveBook = false,
   }) {
     return _runSerialized(() async {
       final state = _store.findStateForBookId(bookId);
       final config = _store.findConfigForBookId(bookId);
       if (state == null || config == null) return null;
+      if (!allowActiveBook && (_isBookActive?.call(bookId) ?? false)) {
+        throw BookSourceException('正在阅读《${state.title}》，请在阅读页内检查新章');
+      }
 
       final remoteBooks = await _adapterFor(config.type).listBooks(config);
       RemoteBookItem? matched;
@@ -555,10 +567,15 @@ class BookSourceSyncService {
           '在书源「${config.displayName}」中未找到《${state.title}》',
         );
       }
+      if (!allowActiveBook && (_isBookActive?.call(bookId) ?? false)) {
+        throw BookSourceException('正在阅读《${state.title}》，请在阅读页内检查新章');
+      }
       final outcome = await _syncSingleBookInternal(
         config,
         matched,
         forceReimportIfDeleted: false,
+        existingStateOverride: state,
+        allowActiveBook: allowActiveBook,
       );
       if (clearBadgeOnSync) {
         await _store.clearUnreadBadge(bookId);
@@ -691,11 +708,22 @@ class BookSourceSyncService {
     BookSourceConfig config,
     RemoteBookItem remote, {
     required bool forceReimportIfDeleted,
+    BookSourceBookState? existingStateOverride,
+    bool allowActiveBook = true,
   }) async {
     final adapter = _adapterFor(config.type);
-    final existingState = _store.loadAllBookStates()[remote.sourceKey];
+    final existingState =
+        existingStateOverride ?? _store.loadAllBookStates()[remote.sourceKey];
+    final replaceSourceKey = existingStateOverride != null &&
+            existingStateOverride.sourceKey != remote.sourceKey
+        ? existingStateOverride.sourceKey
+        : null;
     Book? existingBook;
     if (existingState != null) {
+      if (!allowActiveBook &&
+          (_isBookActive?.call(existingState.bookId) ?? false)) {
+        throw BookSourceException('正在阅读《${existingState.title}》，请在阅读页内检查新章');
+      }
       existingBook = await _bookDao.getBookById(existingState.bookId);
       if (existingBook == null && !forceReimportIfDeleted) {
         return BookSourceSyncBookOutcome(
@@ -714,6 +742,8 @@ class BookSourceSyncService {
         remote: remote,
         existingState: existingState,
         existingBook: existingBook,
+        replaceSourceKey: replaceSourceKey,
+        allowActiveBook: allowActiveBook,
       );
     }
 
@@ -723,6 +753,8 @@ class BookSourceSyncService {
       remote: remote,
       existingState: existingState,
       existingBook: existingBook,
+      replaceSourceKey: replaceSourceKey,
+      allowActiveBook: allowActiveBook,
     );
   }
 
@@ -732,9 +764,12 @@ class BookSourceSyncService {
     required RemoteBookItem remote,
     required BookSourceBookState? existingState,
     required Book? existingBook,
+    String? replaceSourceKey,
+    bool allowActiveBook = true,
   }) async {
-    final prevChapters =
-        existingBook == null ? const <BookSourceSyncedChapter>[] : (existingState?.chapters ?? const []);
+    final prevChapters = existingBook == null
+        ? const <BookSourceSyncedChapter>[]
+        : (existingState?.chapters ?? const []);
     final diff = _diffChapters(prevChapters, remote.chapters);
     final needsCover = remote.coverRef != null &&
         (existingBook == null ||
@@ -747,6 +782,20 @@ class BookSourceSyncService {
         diff.reordered;
 
     if (!hasChanges) {
+      if (replaceSourceKey != null && existingState != null) {
+        await _store.saveBookState(
+          BookSourceBookState(
+            sourceId: config.id,
+            sourceKey: remote.sourceKey,
+            title: remote.title,
+            bookId: existingBook.id,
+            lastSyncedAt: _now(),
+            coverVersionToken: remote.coverVersionToken,
+            chapters: existingState.chapters,
+          ),
+          replaceKey: replaceSourceKey,
+        );
+      }
       return BookSourceSyncBookOutcome(
         title: remote.title,
         bookId: existingBook.id,
@@ -865,6 +914,12 @@ class BookSourceSyncService {
       extraMeta = await adapter.fetchExtraMetadata(config, remote);
     }
 
+    if (!allowActiveBook &&
+        existingBook != null &&
+        (_isBookActive?.call(existingBook.id) ?? false)) {
+      throw BookSourceException('正在阅读《${existingBook.title}》，请在阅读页内检查新章');
+    }
+
     final savedBook = await _bookService.upsertStructuredTextBook(
       existingBookId: existingBook?.id,
       title: remote.title,
@@ -889,6 +944,7 @@ class BookSourceSyncService {
         coverVersionToken: remote.coverVersionToken,
         chapters: syncedSnapshots,
       ),
+      replaceKey: replaceSourceKey,
     );
 
     final isUpdate = existingBook != null;
@@ -915,12 +971,28 @@ class BookSourceSyncService {
     required RemoteBookItem remote,
     required BookSourceBookState? existingState,
     required Book? existingBook,
+    String? replaceSourceKey,
+    bool allowActiveBook = true,
   }) async {
     final unchanged = existingBook != null &&
         existingState != null &&
         remote.fileVersionToken != null &&
         remote.fileVersionToken == existingState.fileVersionToken;
     if (unchanged) {
+      if (replaceSourceKey != null) {
+        await _store.saveBookState(
+          BookSourceBookState(
+            sourceId: config.id,
+            sourceKey: remote.sourceKey,
+            title: remote.title,
+            bookId: existingBook.id,
+            lastSyncedAt: _now(),
+            fileVersionToken: remote.fileVersionToken,
+            coverVersionToken: remote.coverVersionToken,
+          ),
+          replaceKey: replaceSourceKey,
+        );
+      }
       return BookSourceSyncBookOutcome(
         title: remote.title,
         bookId: existingBook.id,
@@ -931,6 +1003,11 @@ class BookSourceSyncService {
 
     final fileBytes = await adapter.downloadBookFile(config, remote);
     final cover = await adapter.fetchCover(config, remote);
+    if (!allowActiveBook &&
+        existingBook != null &&
+        (_isBookActive?.call(existingBook.id) ?? false)) {
+      throw BookSourceException('正在阅读《${existingBook.title}》，请在阅读页内检查新章');
+    }
     final ext = remote.fileFormat ?? 'epub';
     final saved = await _bookService.importRemoteFileBytes(
       existingBookId: existingBook?.id,
@@ -953,6 +1030,7 @@ class BookSourceSyncService {
         fileVersionToken: remote.fileVersionToken,
         coverVersionToken: remote.coverVersionToken,
       ),
+      replaceKey: replaceSourceKey,
     );
 
     return BookSourceSyncBookOutcome(

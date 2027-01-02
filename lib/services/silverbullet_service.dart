@@ -168,6 +168,9 @@ class SilverBulletService {
   static const _ignoredTopFolders = {
     'library',
     'repositories',
+    'readingnotes',
+    'reading_notes',
+    '_notes',
     '_plug',
     '_meta',
     '_templates',

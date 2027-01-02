@@ -41,9 +41,9 @@ class MarkdownParser {
     'img',
   };
 
-  static final _yamlKeyLine = RegExp(r'^[A-Za-z0-9_.\-$]+\s*:');
+  static final _yamlKeyLine = RegExp(r'^([A-Za-z0-9_.\-$]+)\s*:(.*)$');
   static final _yamlContinuationLine = RegExp(r'^(?:\s+.*|-\s+.*|#.*)?$');
-  static final _fenceLine = RegExp(r'^\s*(?:`{3,}|~{3,})');
+  static final _openFenceLine = RegExp(r'^[ \t]{0,3}(`{3,}|~{3,})(.*)$');
   static final _h1Line = RegExp(r'^#\s+(.+?)(?:\s+#+)?\s*$');
   static final _h2Line = RegExp(r'^##\s+(.+?)(?:\s+#+)?\s*$');
   static final _anyHeadingPrefix = RegExp(r'^#{1,6}\s+');
@@ -51,11 +51,15 @@ class MarkdownParser {
     r'^\s*(?:(?:\*\s*){3,}|(?:-\s*){3,}|(?:_\s*){3,})\s*$',
   );
   static final _blockquotePrefix = RegExp(r'^\s*>\s?');
+  static final _leadingIndexPrefix = RegExp(r'^\d{1,5}[\s._\-—、:：]+(.+)$');
   static final _wikiEmbed = RegExp(r'!\[\[([^\]|]+)(?:\|([^\]]+))?\]\]');
   static final _wikiLink = RegExp(r'\[\[([^\]|]+)(?:\|([^\]]+))?\]\]');
   static final _mdImage = RegExp(r'!\[([^\]]*)\]\([^)\n]*\)');
   static final _mdLink = RegExp(r'\[([^\]]+)\]\([^)\n]+\)');
+  static final _boldItalicAsterisk = RegExp(r'\*\*\*([^*\n]+)\*\*\*');
   static final _boldAsterisk = RegExp(r'\*\*([^*\n]+)\*\*');
+  static final _italicAsterisk =
+      RegExp(r'(?<![*\w])\*([^\s*](?:[^*\n]*?[^\s*])?)\*(?!\*)');
   static final _boldUnderscore =
       RegExp(r'(?<![A-Za-z0-9_])__([^_\n]+)__(?![A-Za-z0-9_])');
   static final _inlineCode = RegExp(r'`+([^`\n]+)`+');
@@ -63,7 +67,7 @@ class MarkdownParser {
 
   /// 解析单个 Markdown 文件：
   /// - 安全剥离合法 YAML Frontmatter，提取书名/作者/简介/系列元数据；
-  /// - 若正文包含多个 `#` / `##` 标题，按 Markdown 标题切章；
+  /// - 若正文包含多个 `#` / `##` 标题，按 Markdown 标题切章（严格追踪围栏代码块）；
   /// - 否则在清理 Markdown 语法后委托 [TxtParser.parseChapters] 自动分章。
   static MarkdownBookParseResult parseSingleFile(
     String rawMarkdown, {
@@ -82,14 +86,18 @@ class MarkdownParser {
 
     final h1Indices = <int>[];
     final h2Indices = <int>[];
-    var inFence = false;
+    String? fenceChar;
+    var fenceLen = 0;
+
     for (var i = 0; i < lines.length; i++) {
       final line = lines[i];
-      if (_fenceLine.hasMatch(line)) {
-        inFence = !inFence;
+      final fenceUpdate = _updateFenceState(line, fenceChar, fenceLen);
+      if (fenceUpdate.toggled) {
+        fenceChar = fenceUpdate.fenceChar;
+        fenceLen = fenceUpdate.fenceLen;
         continue;
       }
-      if (inFence) continue;
+      if (fenceChar != null) continue;
       final trimmed = line.trim();
       if (_h1Line.hasMatch(trimmed)) {
         h1Indices.add(i);
@@ -182,8 +190,9 @@ class MarkdownParser {
 
   /// 将本地 Markdown 文件夹整合并解析为单本书：
   /// - 递归收集目录内 `.md` / `.markdown` 文件，按 [compareNaturalPath] 自然排章；
-  /// - 自动识别根目录封面图（`cover.jpg` / `png` / `webp`）与同名/索引 YAML 元数据；
-  /// - 跳过隐藏目录、系统目录与空元数据占位文件。
+  /// - 优先读取根目录元数据伴随文件（`<文件夹名>.md/.markdown`、`index.md`、`README.md`）的 YAML 元数据，
+  ///   不让第一章的 `title` 覆盖书名或伴随元数据；
+  /// - 自动识别根目录封面图（`cover.jpg` / `png` / `webp`），跳过空章节、隐藏目录与系统目录。
   static Future<MarkdownBookParseResult> parseDirectory(
     String directoryPath,
   ) async {
@@ -226,14 +235,47 @@ class MarkdownParser {
 
     mdFiles.sort((a, b) => compareNaturalPath(a.relativePosix, b.relativePosix));
 
+    final lowerFolder = folderName.toLowerCase();
+    bool isRootSidecarPath(String posixRel) {
+      if (posixRel.contains('/')) return false;
+      final lower = posixRel.toLowerCase();
+      final stem = _stripMarkdownExtension(lower);
+      return stem == lowerFolder || stem == 'index' || stem == 'readme';
+    }
+
+    // 读取所有文件内容并剥离 Frontmatter，先提取根目录伴随文件的书级元数据。
+    final loadedFiles = <({
+      String relativePosix,
+      bool isRootSidecar,
+      Map<String, String> fields,
+      String body,
+    })>[];
+    final hasMultipleFiles = mdFiles.length > 1;
+    for (final entry in mdFiles) {
+      final raw = await TextFileDecoder.readAsString(entry.file.path);
+      final normalized = raw
+          .replaceFirst('\uFEFF', '')
+          .replaceAll('\r\n', '\n')
+          .replaceAll('\r', '\n');
+      final frontmatter = _extractFrontmatter(normalized);
+      loadedFiles.add((
+        relativePosix: entry.relativePosix,
+        isRootSidecar: hasMultipleFiles && isRootSidecarPath(entry.relativePosix),
+        fields: frontmatter.fields,
+        body: frontmatter.body,
+      ));
+    }
+
     String? yamlTitle;
     String? yamlAuthor;
     String? yamlDescription;
     String? yamlSeriesName;
     double? yamlSeriesIndex;
 
-    void mergeMetadata(Map<String, String> fields) {
-      yamlTitle ??= fields['title'];
+    void mergeMetadata(Map<String, String> fields, {required bool allowTitle}) {
+      if (allowTitle) {
+        yamlTitle ??= fields['title'];
+      }
       yamlAuthor ??= fields['author'];
       yamlDescription ??= fields['description'] ?? fields['summary'];
       yamlSeriesName ??=
@@ -245,39 +287,29 @@ class MarkdownParser {
       }
     }
 
+    // 第一轮：优先从根目录伴随文件（如 `<书名>.md` / `index.md` / `README.md`）读取全书元数据。
+    for (final item in loadedFiles) {
+      if (item.isRootSidecar) {
+        mergeMetadata(item.fields, allowTitle: true);
+      }
+    }
+    // 第二轮：若仍缺作者/简介/系列，再从首个正文文件的 Frontmatter 补齐（但不覆盖书名）。
+    for (final item in loadedFiles) {
+      if (!item.isRootSidecar) {
+        mergeMetadata(item.fields, allowTitle: !hasMultipleFiles);
+        break;
+      }
+    }
+
     final chapters = <ParsedChapter>[];
-    final hasMultipleFiles = mdFiles.length > 1;
-    final lowerFolderMd = '${folderName.toLowerCase()}.md';
-
-    for (final entry in mdFiles) {
-      final raw = await TextFileDecoder.readAsString(entry.file.path);
-      final normalized = raw
-          .replaceFirst('\uFEFF', '')
-          .replaceAll('\r\n', '\n')
-          .replaceAll('\r', '\n');
-      final frontmatter = _extractFrontmatter(normalized);
-
-      final isRootSidecar = hasMultipleFiles &&
-          !entry.relativePosix.contains('/') &&
-          (entry.relativePosix.toLowerCase() == lowerFolderMd ||
-              entry.relativePosix.toLowerCase() == 'index.md' ||
-              entry.relativePosix.toLowerCase() == 'readme.md');
-
-      if (isRootSidecar || chapters.isEmpty) {
-        mergeMetadata(frontmatter.fields);
-      }
-
-      // 仅含 YAML 元数据的根目录占位文件不生成空白章。
-      if (isRootSidecar && frontmatter.body.trim().isEmpty) {
-        continue;
-      }
-
-      final parsed = parseSilverBulletMarkdownChapter(
-        normalized,
-        remotePath: entry.relativePosix,
+    for (final item in loadedFiles) {
+      if (item.body.trim().isEmpty) continue;
+      final parsed = _parseDirectoryChapter(
+        item.body,
+        relativePosix: item.relativePosix,
         sortOrder: chapters.length,
       );
-      if (parsed.content.isEmpty && isRootSidecar) continue;
+      if (parsed.content.trim().isEmpty) continue;
       chapters.add(parsed);
     }
 
@@ -320,6 +352,61 @@ class MarkdownParser {
     );
   }
 
+  static ParsedChapter _parseDirectoryChapter(
+    String bodyWithoutFrontmatter, {
+    required String relativePosix,
+    required int sortOrder,
+  }) {
+    final lines = bodyWithoutFrontmatter.split('\n');
+    String? extractedTitle;
+    var bodyStart = 0;
+
+    for (var i = 0; i < lines.length; i++) {
+      final trimmed = lines[i].trim();
+      if (trimmed.isEmpty) continue;
+      final match = _h1Line.firstMatch(trimmed);
+      if (match != null) {
+        final candidate = _cleanHeadingText(match.group(1)!);
+        if (candidate.isNotEmpty && candidate.length <= 200) {
+          extractedTitle = candidate;
+          bodyStart = i + 1;
+        }
+      }
+      break;
+    }
+
+    final title = (extractedTitle != null && extractedTitle.isNotEmpty)
+        ? extractedTitle
+        : _fallbackChapterTitle(relativePosix);
+    final content = _cleanMarkdownBlock(lines.sublist(bodyStart));
+    return ParsedChapter(
+      title: title,
+      content: content,
+      sortOrder: sortOrder,
+    );
+  }
+
+  static String _stripMarkdownExtension(String fileName) {
+    final lower = fileName.toLowerCase();
+    if (lower.endsWith('.markdown')) {
+      return fileName.substring(0, fileName.length - 9);
+    }
+    if (lower.endsWith('.md')) {
+      return fileName.substring(0, fileName.length - 3);
+    }
+    return fileName;
+  }
+
+  static String _fallbackChapterTitle(String relativePosix) {
+    final fileName = relativePosix.replaceAll('\\', '/').split('/').last;
+    final trimmed = _stripMarkdownExtension(fileName).trim();
+    final stripped = _leadingIndexPrefix.firstMatch(trimmed);
+    if (stripped != null && stripped.group(1)!.trim().isNotEmpty) {
+      return stripped.group(1)!.trim();
+    }
+    return trimmed.isEmpty ? '未命名章节' : trimmed;
+  }
+
   static bool _shouldSkipSegments(List<String> segments) {
     for (var i = 0; i < segments.length; i++) {
       final seg = segments[i];
@@ -330,6 +417,34 @@ class MarkdownParser {
       }
     }
     return false;
+  }
+
+  static ({bool toggled, String? fenceChar, int fenceLen}) _updateFenceState(
+    String line,
+    String? currentChar,
+    int currentLen,
+  ) {
+    if (currentChar == null) {
+      final match = _openFenceLine.firstMatch(line);
+      if (match == null) {
+        return (toggled: false, fenceChar: null, fenceLen: 0);
+      }
+      final marker = match.group(1)!;
+      final rest = match.group(2) ?? '';
+      // 反引号围栏的 info string 不能含反引号，否则属于行内代码（如 ```foo``` is valid）。
+      if (marker[0] == '`' && rest.contains('`')) {
+        return (toggled: false, fenceChar: null, fenceLen: 0);
+      }
+      return (toggled: true, fenceChar: marker[0], fenceLen: marker.length);
+    }
+
+    final closePattern = RegExp(
+      '^[ \\t]{0,3}${RegExp.escape(currentChar)}{$currentLen,}[ \\t]*\$',
+    );
+    if (closePattern.hasMatch(line)) {
+      return (toggled: true, fenceChar: null, fenceLen: 0);
+    }
+    return (toggled: false, fenceChar: currentChar, fenceLen: currentLen);
   }
 
   static List<ParsedChapter> _splitByHeadingIndices(
@@ -402,14 +517,52 @@ class MarkdownParser {
         lines.sublist(1, closingIndex).every((l) => l.trim().isEmpty);
     if (!hasYamlKey && !isEmptyBlock) return (fields: const {}, body: text);
 
+    // 仅解析顶层未缩进的 YAML 键，并正确收集多行块标量（`|` / `>`），防止嵌套键或块内容覆写顶层字段。
     final fields = <String, String>{};
-    for (final rawLine in lines.sublist(1, closingIndex)) {
-      final line = rawLine.trim();
-      if (line.isEmpty || line.startsWith('#')) continue;
-      final colon = line.indexOf(':');
-      if (colon <= 0) continue;
-      final key = line.substring(0, colon).trim().toLowerCase();
-      var value = line.substring(colon + 1).trim();
+    final fmLines = lines.sublist(1, closingIndex);
+    var i = 0;
+    while (i < fmLines.length) {
+      final rawLine = fmLines[i];
+      i++;
+      if (rawLine.trim().isEmpty || rawLine.trimLeft().startsWith('#')) {
+        continue;
+      }
+      // 忽略缩进的子键或列表项，避免覆盖顶层元数据。
+      if (rawLine.startsWith(' ') || rawLine.startsWith('\t')) {
+        continue;
+      }
+      final match = _yamlKeyLine.firstMatch(rawLine);
+      if (match == null) continue;
+      final key = match.group(1)!.trim().toLowerCase();
+      var value = (match.group(2) ?? '').trim();
+
+      if (RegExp(r'^[|>][+-]?\d*$').hasMatch(value)) {
+        final folded = value.startsWith('>');
+        final blockLines = <String>[];
+        while (i < fmLines.length) {
+          final nextLine = fmLines[i];
+          if (nextLine.trim().isEmpty) {
+            blockLines.add('');
+            i++;
+            continue;
+          }
+          if (nextLine.startsWith(' ') || nextLine.startsWith('\t')) {
+            blockLines.add(nextLine.trim());
+            i++;
+            continue;
+          }
+          break;
+        }
+        final joined = (folded
+                ? blockLines.where((l) => l.isNotEmpty).join(' ')
+                : blockLines.join('\n'))
+            .trim();
+        if (joined.isNotEmpty) {
+          fields[key] = joined;
+        }
+        continue;
+      }
+
       if ((value.startsWith('"') && value.endsWith('"')) ||
           (value.startsWith("'") && value.endsWith("'"))) {
         if (value.length >= 2) {
@@ -434,13 +587,17 @@ class MarkdownParser {
 
   static String _cleanMarkdownBlock(List<String> lines) {
     final out = <String>[];
-    var inFence = false;
+    String? fenceChar;
+    var fenceLen = 0;
+
     for (final rawLine in lines) {
-      if (_fenceLine.hasMatch(rawLine)) {
-        inFence = !inFence;
+      final fenceUpdate = _updateFenceState(rawLine, fenceChar, fenceLen);
+      if (fenceUpdate.toggled) {
+        fenceChar = fenceUpdate.fenceChar;
+        fenceLen = fenceUpdate.fenceLen;
         continue;
       }
-      if (inFence) {
+      if (fenceChar != null) {
         out.add(rawLine);
         continue;
       }
@@ -472,8 +629,10 @@ class MarkdownParser {
     });
     result = result.replaceAllMapped(_mdImage, (m) => m.group(1)!.trim());
     result = result.replaceAllMapped(_mdLink, (m) => m.group(1)!);
+    result = result.replaceAllMapped(_boldItalicAsterisk, (m) => m.group(1)!);
     result = result.replaceAllMapped(_boldAsterisk, (m) => m.group(1)!);
     result = result.replaceAllMapped(_boldUnderscore, (m) => m.group(1)!);
+    result = result.replaceAllMapped(_italicAsterisk, (m) => m.group(1)!);
     result = result.replaceAllMapped(_inlineCode, (m) => m.group(1)!);
     return result;
   }

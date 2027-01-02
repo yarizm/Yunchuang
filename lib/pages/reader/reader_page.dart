@@ -140,6 +140,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     String displayContent,
     String readableText,
   })? _cleanedChapterCache;
+  List<TextCleanupRule>? _lastSyncedTtsRules;
+  TextCleanupMappedResult Function(String text)? _ttsSpeechPreprocessor;
 
   /// 全局的方向设置，退出阅读器时交还用。
   String _appOrientation = ReadingDefaults.preferredOrientation;
@@ -214,6 +216,10 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       onMessage: _showTtsMessage,
       onConfirmResumeCheckpoint: _confirmResumeTtsCheckpoint,
       onShowTtsPanel: _showTtsPanel,
+      getReadableText: _readableTextForTts,
+      onSyncSpeechPreprocessor: () => _syncTtsPronunciationRules(
+        ref.read(effectiveTtsPronunciationRulesProvider(widget.bookId)),
+      ),
     )..attach();
     _syncTtsPronunciationRules(
       ref.read(effectiveTtsPronunciationRulesProvider(widget.bookId)),
@@ -370,8 +376,13 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       _chapterStore.trimMemory(centerIndex);
 
   Future<void> _saveProgress() async {
-    if (_chapters.isEmpty) return;
-    final chapter = _chapters[_controller.currentChapterIndex];
+    final chapterIndex = _controller.currentChapterIndex;
+    if (_chapters.isEmpty ||
+        chapterIndex < 0 ||
+        chapterIndex >= _chapters.length) {
+      return;
+    }
+    final chapter = _chapters[chapterIndex];
     final percentage = _controller.bookProgress;
 
     await ref.read(progressDaoProvider).saveProgress(
@@ -409,6 +420,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   }
 
   void _goToPrevious() {
+    if (!mounted) return;
     if (_controller.currentChapterIndex > 0) {
       _stopTtsForManualChapterNavigation();
       _cancelPositionRestore();
@@ -430,6 +442,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   }
 
   void _goToPreviousAtEnd() {
+    if (!mounted) return;
     if (_controller.currentChapterIndex > 0) {
       _stopTtsForManualChapterNavigation();
       _cancelPositionRestore();
@@ -446,6 +459,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   }
 
   void _goToNext() {
+    if (!mounted) return;
     if (_controller.currentChapterIndex < _chapters.length - 1) {
       _stopTtsForManualChapterNavigation();
       _cancelPositionRestore();
@@ -774,6 +788,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       readableText: readableText,
     );
     return (displayContent: displayContent, readableText: readableText);
+  }
+
+  String _readableTextForTts(int chapterIndex) {
+    final raw = _chapterStore.rawContentAt(chapterIndex);
+    final rules = ref.read(effectiveTextCleanupRulesProvider(widget.bookId));
+    return _cleanedChapterAt(chapterIndex, raw, rules).readableText;
   }
 
   bool _rulesEqual(List<TextCleanupRule> a, List<TextCleanupRule> b) {
@@ -1530,7 +1550,11 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       await _saveProgress();
       final outcome = await ref
           .read(bookSourceSyncServiceProvider)
-          .syncLocalBookById(widget.bookId, clearBadgeOnSync: true);
+          .syncLocalBookById(
+            widget.bookId,
+            clearBadgeOnSync: true,
+            allowActiveBook: true,
+          );
       if (!mounted) return null;
       if (outcome == null) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1552,21 +1576,48 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
       final nextIndex = readerData.chapters.isEmpty
           ? 0
-          : currentIndex.clamp(0, readerData.chapters.length - 1).toInt();
+          : readerData.initialChapterIndex
+              .clamp(0, readerData.chapters.length - 1)
+              .toInt();
+      final nextPosition = (readerData.savedProgress?.positionInChapter ??
+              currentPosition)
+          .clamp(0.0, 1.0)
+          .toDouble();
+
+      _stopTtsForManualChapterNavigation();
+      _cancelPositionRestore();
       setState(() {
         _chapterStore.initialize(readerData);
         _cleanedChapterCache = null;
         _pagedChapterIndex = -1;
+        _currentPagedPage = 0;
+        _totalPagedPages = 0;
       });
       _controller.chapterCount = _chapters.length;
-      _goToChapter(nextIndex, position: currentPosition);
+      if (_chapters.isNotEmpty) {
+        _controller.setCurrentChapterIndex(nextIndex);
+        _controller.setCurrentChapterId(_chapters[nextIndex].id);
+        _controller.setScrollPosition(nextPosition);
+        _trimChapterMemory(nextIndex);
+        unawaited(_preloadAdjacentChapters(nextIndex));
+        unawaited(_refreshBookmarkState());
+        _ttsCoordinator.syncMediaSessionChapter();
+        if (_book?.format == 'pdf') {
+          unawaited(_loadPdfPageContent(nextIndex));
+          _pdfReaderKey.currentState?.goToPage(nextIndex);
+        } else {
+          _restoreChapterPosition(nextIndex, nextPosition);
+        }
+      }
       if (!mounted) return null;
       ref.invalidate(booksProvider);
       ref.invalidate(shelfBooksProvider);
       ref.invalidate(allReadingProgressProvider);
+      _invalidateNoteProviders();
 
-      final hasNewNext =
-          currentIndex == previousCount - 1 && _chapters.length > previousCount;
+      final hasNewNext = nextIndex < _chapters.length - 1 &&
+          currentIndex >= previousCount - 1 &&
+          _chapters.length > previousCount;
       final summary = '已更新'
           '${outcome.addedChapters > 0 ? '，新增 ${outcome.addedChapters} 章' : ''}'
           '${outcome.modifiedChapters > 0 ? '，修订 ${outcome.modifiedChapters} 章' : ''}';
@@ -1578,7 +1629,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             action: hasNewNext
                 ? SnackBarAction(
                     label: '读下一章',
-                    onPressed: _goToNext,
+                    onPressed: () {
+                      if (mounted) _goToNext();
+                    },
                   )
                 : null,
           ),
@@ -1939,13 +1992,29 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
   void _syncTtsPronunciationRules(List<TextCleanupRule> rules) {
     final tts = ref.read(ttsServiceProvider);
-    if (rules.isEmpty) {
-      tts.setSpeechPreprocessor(null);
+    // display 与 both 规则已在正文净化阶段作用于传入 TTS 的 readableText，
+    // 这里只将 tts 专属规则交给朗读引擎预处理，避免 both 规则被重复执行。
+    final ttsOnly = [
+      for (final rule in rules)
+        if (rule.enabled && rule.scope == TextCleanupScope.tts) rule,
+    ];
+    if (ttsOnly.isEmpty) {
+      _lastSyncedTtsRules = const [];
+      _ttsSpeechPreprocessor = null;
+      tts.clearSpeechPreprocessor(owner: _ttsCoordinator);
       return;
     }
-    final snapshot = List<TextCleanupRule>.unmodifiable(rules);
-    tts.setSpeechPreprocessor(
-      (text) => TextCleanupService.applyForTts(text, snapshot),
+    if (_lastSyncedTtsRules == null ||
+        _ttsSpeechPreprocessor == null ||
+        !_rulesEqual(_lastSyncedTtsRules!, ttsOnly)) {
+      final snapshot = List<TextCleanupRule>.unmodifiable(ttsOnly);
+      _lastSyncedTtsRules = snapshot;
+      _ttsSpeechPreprocessor =
+          (text) => TextCleanupService.applyWithOffsetMap(text, snapshot);
+    }
+    tts.setMappedSpeechPreprocessor(
+      _ttsSpeechPreprocessor,
+      owner: _ttsCoordinator,
     );
   }
 
@@ -2071,14 +2140,16 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         ),
       ),
     );
-    final chapter = _chapters[readerState.chapterIndex];
-    final rawContent = readerState.chapterIndex < _chapterContents.length
-        ? _chapterContents[readerState.chapterIndex]
+    final safeChapterIndex =
+        readerState.chapterIndex.clamp(0, _chapters.length - 1).toInt();
+    final chapter = _chapters[safeChapterIndex];
+    final rawContent = safeChapterIndex < _chapterContents.length
+        ? _chapterContents[safeChapterIndex]
         : '';
     final cleanupRules =
         ref.watch(effectiveTextCleanupRulesProvider(widget.bookId));
     final cleanedChapter = _cleanedChapterAt(
-      readerState.chapterIndex,
+      safeChapterIndex,
       rawContent,
       cleanupRules,
     );
@@ -2130,7 +2201,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           footerShowBattery: overlayPreferences.footerShowBattery,
           footerShowRemaining: overlayPreferences.footerShowRemaining,
           footerRemainingLabel: _computeFooterRemainingLabel(
-            readerState.chapterIndex,
+            safeChapterIndex,
             cleanedChapter.readableText,
             readerState.readingMode,
           ),
@@ -2175,7 +2246,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           toolbarBuilder: () => ReaderToolbar(
             onBack: _exitReader,
             chapterTitle: chapter.title,
-            currentChapter: readerState.chapterIndex,
+            currentChapter: safeChapterIndex,
             totalChapters: _chapters.length,
             scrollPosition: _controller.scrollPosition,
             scrollPositionListenable: _controller.scrollPositionListenable,
@@ -2218,7 +2289,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   isDarkPaper: isDarkPaper,
                 ),
               ),
-              _buildNextChapterButton(readerState.chapterIndex),
+              _buildNextChapterButton(safeChapterIndex),
             ],
           ),
           ttsMiniPlayer:
@@ -2309,7 +2380,8 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     required TtsHighlight? ttsHighlight,
     required bool isDarkPaper,
   }) {
-    final chapterIndex = _controller.currentChapterIndex;
+    final chapterIndex =
+        _controller.currentChapterIndex.clamp(0, _chapters.length - 1).toInt();
     final readingPreferences =
         ref.watch(effectiveBookReadingPreferencesProvider(widget.bookId));
     final translationEnabled =
@@ -2319,7 +2391,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       return PdfReader(
         key: _pdfReaderKey,
         filePath: _book!.filePath,
-        initialPage: _controller.currentChapterIndex,
+        initialPage: chapterIndex,
         cropAmount: readingPreferences.pdfCropAmount,
         contrast: readingPreferences.pdfContrast,
         invertColors: isDarkPaper && readingPreferences.pdfInvertInDarkMode,
@@ -2413,8 +2485,12 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             WidgetsBinding.instance.addPostFrameCallback((_) {
               if (!mounted) return;
               setState(() {
+                final switchedChapter = _pagedChapterIndex != chapterIndex;
                 _pagedChapterIndex = chapterIndex;
                 _totalPagedPages = starts.length;
+                if (switchedChapter) {
+                  _currentPagedPage = 0;
+                }
                 if (_currentPagedPage >= starts.length && starts.isNotEmpty) {
                   _currentPagedPage = starts.length - 1;
                 }

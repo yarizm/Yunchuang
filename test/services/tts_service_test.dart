@@ -4,7 +4,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_tts/flutter_tts.dart';
 import 'package:mocktail/mocktail.dart';
+import 'package:yunchuang/models/text_cleanup_rule.dart';
 import 'package:yunchuang/models/tts_highlight.dart';
+import 'package:yunchuang/services/text_cleanup_service.dart';
 import 'package:yunchuang/services/tts_service.dart';
 
 class _MockFlutterTts extends Mock implements FlutterTts {}
@@ -437,6 +439,66 @@ void main() {
     expect(
       highlights.whereType<TtsHighlight>().last,
       TtsHighlight(expectedStart, content.length),
+    );
+  });
+
+  test('setMappedSpeechPreprocessor maps progress offsets past deleted prefix and isolates owners',
+      () async {
+    final spoken = <String>[];
+    when(() => flutterTts.speak(any())).thenAnswer((invocation) async {
+      spoken.add(invocation.positionalArguments.first as String);
+      return 1;
+    });
+
+    final service = TTSService(flutterTts: flutterTts);
+    addTearDown(service.dispose);
+
+    final book1Owner = Object();
+    final book2Owner = Object();
+    const rules = [
+      TextCleanupRule(
+        id: 'skip-brackets',
+        name: '跳过注释',
+        pattern: r'【[^】]*】',
+        replacement: '',
+        isRegex: true,
+        scope: TextCleanupScope.tts,
+      ),
+    ];
+
+    service.setMappedSpeechPreprocessor(
+      (text) => TextCleanupService.applyWithOffsetMap(text, rules),
+      owner: book1Owner,
+    );
+    // 路由切换：书 2 先接管，随后书 1 延迟 dispose 清理不应误清书 2 的预处理器
+    service.setMappedSpeechPreprocessor(
+      (text) => TextCleanupService.applyWithOffsetMap(text, rules),
+      owner: book2Owner,
+    );
+    service.clearSpeechPreprocessor(owner: book1Owner);
+
+    const content = '【长段作者注】第一句话。第二句话。';
+    await service.play(content);
+    expect(spoken, ['第一句话。第二句话。']);
+
+    final progress = verify(
+      () => flutterTts.setProgressHandler(captureAny()),
+    ).captured.last as void Function(String, int, int, String);
+
+    // 语音引擎报出 spoken 第 5 个字符（"第二句话。" 开头），应精确映射回原文 "第二句话。" 区间
+    final spokenSecondIdx = '第一句话。第二句话。'.indexOf('第二句话');
+    final rawSecondStart = content.indexOf('第二句话');
+    progress('第一句话。第二句话。', spokenSecondIdx, spokenSecondIdx + 1, '第');
+
+    expect(service.currentOffset, rawSecondStart);
+    expect(
+      service.highlight,
+      TtsHighlight(
+        0,
+        content.length,
+        sentenceStart: rawSecondStart,
+        sentenceEnd: content.length,
+      ),
     );
   });
 }

@@ -121,6 +121,34 @@ void main() {
       );
     });
 
+    test('忽略 ReadingNotes / reading_notes / _notes 笔记回写目录，避免自导入循环', () {
+      final books = SilverBulletService.groupSilverBulletBooks(const [
+        SilverBulletFileEntry(
+          name: 'ReadingNotes/藏书塔.md',
+          lastModified: 100,
+          size: 400,
+        ),
+        SilverBulletFileEntry(
+          name: 'reading_notes/另一本.md',
+          lastModified: 100,
+          size: 400,
+        ),
+        SilverBulletFileEntry(
+          name: '_notes/草稿.md',
+          lastModified: 100,
+          size: 400,
+        ),
+        SilverBulletFileEntry(
+          name: '藏书塔/01.md',
+          lastModified: 200,
+          size: 800,
+        ),
+      ]);
+
+      expect(books, hasLength(1));
+      expect(books.single.title, '藏书塔');
+    });
+
     test('超长数字段与子目录路径排序满足严格传递性', () {
       const a = 'book/2.md';
       const b = 'book/10.md';

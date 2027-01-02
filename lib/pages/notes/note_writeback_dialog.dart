@@ -125,6 +125,11 @@ class _NoteWritebackDialogState extends ConsumerState<_NoteWritebackDialog> {
     super.initState();
     _selectedSource = widget.initialSource;
     _pathCtrl = TextEditingController(text: widget.initialPath);
+    final nonBookmarkCount =
+        widget.notes.where((n) => n.type != 'bookmark').length;
+    if (nonBookmarkCount == 0 && widget.notes.isNotEmpty) {
+      _includeBookmarks = true;
+    }
   }
 
   @override
@@ -151,13 +156,16 @@ class _NoteWritebackDialogState extends ConsumerState<_NoteWritebackDialog> {
         remotePath: remotePath,
         includeBookmarks: _includeBookmarks,
       );
-      // 记住目录前缀供下次默认使用。
-      final slashIndex = result.remotePath.lastIndexOf('/');
+      // 仅记录用户填写的相对目录（不带 GitHub 仓库的 rootPath 前缀），避免跨书源二次拼接。
+      final normalizedInput = remotePath
+          .replaceAll('\\', '/')
+          .replaceAll(RegExp(r'^/+'), '');
+      final slashIndex = normalizedInput.lastIndexOf('/');
       if (slashIndex > 0) {
         try {
           await NoteWritebackService.savePreferredDirectory(
             ref.read(sharedPreferencesProvider),
-            result.remotePath.substring(0, slashIndex),
+            normalizedInput.substring(0, slashIndex),
           );
         } on UnimplementedError {
           // 忽略测试环境未注入偏好。
@@ -183,102 +191,109 @@ class _NoteWritebackDialogState extends ConsumerState<_NoteWritebackDialog> {
     final nonBookmarkCount =
         widget.notes.where((n) => n.type != 'bookmark').length;
     final bookmarkCount = widget.notes.length - nonBookmarkCount;
+    final effectiveCount =
+        _includeBookmarks ? widget.notes.length : nonBookmarkCount;
 
-    return AlertDialog(
-      title: Text('同步《${widget.book.title}》笔记'),
-      content: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            DropdownButtonFormField<String>(
-              key: const Key('writeback-source-dropdown'),
-              initialValue: _selectedSource.id,
-              decoration: const InputDecoration(
-                labelText: '目标书源',
-                border: OutlineInputBorder(),
-              ),
-              items: [
-                for (final source in widget.writableSources)
-                  DropdownMenuItem(
-                    value: source.id,
-                    child: Text(
-                      '${source.displayName}（${source.type.label}）',
-                      overflow: TextOverflow.ellipsis,
+    return PopScope<void>(
+      canPop: !_submitting,
+      child: AlertDialog(
+        title: Text('同步《${widget.book.title}》笔记'),
+        content: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              DropdownButtonFormField<String>(
+                key: const Key('writeback-source-dropdown'),
+                initialValue: _selectedSource.id,
+                decoration: const InputDecoration(
+                  labelText: '目标书源',
+                  border: OutlineInputBorder(),
+                ),
+                items: [
+                  for (final source in widget.writableSources)
+                    DropdownMenuItem(
+                      value: source.id,
+                      child: Text(
+                        '${source.displayName}（${source.type.label}）',
+                        overflow: TextOverflow.ellipsis,
+                      ),
                     ),
-                  ),
-              ],
-              onChanged: _submitting
-                  ? null
-                  : (id) {
-                      if (id == null) return;
-                      final found = widget.writableSources
-                          .where((s) => s.id == id)
-                          .firstOrNull;
-                      if (found != null) {
-                        setState(() => _selectedSource = found);
-                      }
-                    },
-            ),
-            const SizedBox(height: 12),
-            TextField(
-              key: const Key('writeback-path-input'),
-              controller: _pathCtrl,
-              enabled: !_submitting,
-              decoration: const InputDecoration(
-                labelText: '远端 Markdown 路径',
-                hintText: 'ReadingNotes/书名.md',
-                border: OutlineInputBorder(),
-              ),
-            ),
-            if (bookmarkCount > 0) ...[
-              const SizedBox(height: 8),
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('同时包含书签'),
-                subtitle: Text('当前另有 $bookmarkCount 条书签'),
-                value: _includeBookmarks,
+                ],
                 onChanged: _submitting
                     ? null
-                    : (v) => setState(() => _includeBookmarks = v),
+                    : (id) {
+                        if (id == null) return;
+                        final found = widget.writableSources
+                            .where((s) => s.id == id)
+                            .firstOrNull;
+                        if (found != null) {
+                          setState(() => _selectedSource = found);
+                        }
+                      },
               ),
-            ],
-            const SizedBox(height: 8),
-            Text(
-              '将导出 ${_includeBookmarks ? widget.notes.length : nonBookmarkCount} 条划线与批注为结构化 Markdown 并覆盖写入远端目标文件。',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: theme.colorScheme.onSurfaceVariant,
-              ),
-            ),
-            if (_error != null) ...[
-              const SizedBox(height: 10),
-              Text(
-                _error!,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: theme.colorScheme.error,
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('writeback-path-input'),
+                controller: _pathCtrl,
+                enabled: !_submitting,
+                decoration: const InputDecoration(
+                  labelText: '远端 Markdown 路径',
+                  hintText: 'ReadingNotes/书名.md',
+                  border: OutlineInputBorder(),
                 ),
               ),
+              if (bookmarkCount > 0) ...[
+                const SizedBox(height: 8),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('同时包含书签'),
+                  subtitle: Text('当前另有 $bookmarkCount 条书签'),
+                  value: _includeBookmarks,
+                  onChanged: _submitting
+                      ? null
+                      : (v) => setState(() => _includeBookmarks = v),
+                ),
+              ],
+              const SizedBox(height: 8),
+              Text(
+                effectiveCount == 0
+                    ? '当前没有可导出的划线或批注，请开启「同时包含书签」或先添加笔记。'
+                    : '将导出 $effectiveCount 条记录为结构化 Markdown 并覆盖写入远端目标文件。',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              if (_error != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  _error!,
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.error,
+                  ),
+                ),
+              ],
             ],
-          ],
+          ),
         ),
+        actions: [
+          TextButton(
+            onPressed: _submitting ? null : () => Navigator.pop(context),
+            child: const Text('取消'),
+          ),
+          FilledButton.icon(
+            key: const Key('writeback-submit-button'),
+            onPressed: (_submitting || effectiveCount == 0) ? null : _submit,
+            icon: _submitting
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.cloud_upload_outlined, size: 18),
+            label: Text(_submitting ? '正在同步…' : '立即同步'),
+          ),
+        ],
       ),
-      actions: [
-        TextButton(
-          onPressed: _submitting ? null : () => Navigator.pop(context),
-          child: const Text('取消'),
-        ),
-        FilledButton.icon(
-          key: const Key('writeback-submit-button'),
-          onPressed: _submitting ? null : _submit,
-          icon: _submitting
-              ? const SizedBox.square(
-                  dimension: 16,
-                  child: CircularProgressIndicator(strokeWidth: 2),
-                )
-              : const Icon(Icons.cloud_upload_outlined, size: 18),
-          label: Text(_submitting ? '正在同步…' : '立即同步'),
-        ),
-      ],
     );
   }
 }

@@ -170,7 +170,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                     ),
                   ),
                 ),
-              ..._buildGroupedSlivers(filteredNotes),
+              ..._buildGroupedSlivers(filteredNotes, allNotes: notes),
               const SliverToBoxAdapter(child: SizedBox(height: 100)),
             ],
           );
@@ -324,11 +324,51 @@ class _NotesPageState extends ConsumerState<NotesPage> {
     );
   }
 
-  List<Widget> _buildGroupedSlivers(List<Note> notes) {
-    // Group notes by bookId, preserving order
+  Future<void> _openQuoteCardForNote(
+    Note note, {
+    required String bookTitle,
+    String? author,
+  }) async {
+    final quoteText = (note.selectedText ?? '').trim();
+    final commentaryText = (note.content ?? '').trim();
+    if (quoteText.isEmpty && commentaryText.isEmpty) return;
+
+    String? chapterTitle;
+    if (note.chapterId != null) {
+      try {
+        final chapter = await ref
+            .read(bookDaoProvider)
+            .getChapterSummaryForBook(note.bookId, note.chapterId!);
+        chapterTitle = chapter?.title;
+      } catch (_) {
+        // 读取章节名失败不影响书摘卡片生成。
+      }
+    }
+    if (!mounted) return;
+    await showQuoteCardSheet(
+      context,
+      quote: quoteText.isNotEmpty ? quoteText : commentaryText,
+      commentary: quoteText.isNotEmpty && commentaryText.isNotEmpty
+          ? commentaryText
+          : null,
+      bookTitle: bookTitle,
+      author: author,
+      chapterTitle: chapterTitle,
+    );
+  }
+
+  List<Widget> _buildGroupedSlivers(
+    List<Note> visibleNotes, {
+    required List<Note> allNotes,
+  }) {
+    // Group visible notes by bookId, preserving order
     final grouped = <int, List<Note>>{};
-    for (final note in notes) {
+    for (final note in visibleNotes) {
       grouped.putIfAbsent(note.bookId, () => []).add(note);
+    }
+    final allByBook = <int, List<Note>>{};
+    for (final note in allNotes) {
+      allByBook.putIfAbsent(note.bookId, () => []).add(note);
     }
 
     final bookIds = grouped.keys.toList();
@@ -339,6 +379,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
           (context, index) {
             final bookId = bookIds[index];
             final bookNotes = grouped[bookId]!;
+            final fullBookNotes = allByBook[bookId] ?? bookNotes;
             final bookTitle = _booksById[bookId]?.title ?? '未知书籍';
 
             return Padding(
@@ -370,7 +411,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                           if (_booksById[bookId] != null)
                             IconButton(
                               key: ValueKey('sync-book-notes-$bookId'),
-                              tooltip: '同步本书笔记到书源',
+                              tooltip: '同步本书全部笔记到书源',
                               visualDensity: VisualDensity.compact,
                               icon: const Icon(
                                 Icons.cloud_upload_outlined,
@@ -381,7 +422,7 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                                   context,
                                   ref,
                                   book: _booksById[bookId]!,
-                                  notes: bookNotes,
+                                  notes: fullBookNotes,
                                 ),
                               ),
                             ),
@@ -406,17 +447,12 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                             );
                           },
                           onShareQuoteCard: canMakeQuoteCard
-                              ? () => showQuoteCardSheet(
-                                    context,
-                                    quote: quoteText.isNotEmpty
-                                        ? quoteText
-                                        : commentaryText,
-                                    commentary: quoteText.isNotEmpty &&
-                                            commentaryText.isNotEmpty
-                                        ? commentaryText
-                                        : null,
-                                    bookTitle: bookTitle,
-                                    author: book?.author,
+                              ? () => unawaited(
+                                    _openQuoteCardForNote(
+                                      note,
+                                      bookTitle: bookTitle,
+                                      author: book?.author,
+                                    ),
                                   )
                               : null,
                           onDelete: () => _confirmDeleteNote(note),

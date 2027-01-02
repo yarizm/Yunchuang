@@ -171,5 +171,103 @@ seriesIndex: 1
         ['第一章 港湾', '第二章 跃迁', '第十章 归航'],
       );
     });
+
+    test('单文件解析支持行内三反引号、混合围栏、YAML 块标量与斜体清理', () {
+      const md = '''---
+title: 块标量测试
+author: 墨客
+meta:
+  nested: true
+description: |
+  第一行简介
+  第二行简介
+---
+
+# 第一章 起点
+
+行内代码 ```inline``` 不应开启围栏，这里有 ***粗斜体*** 和 *斜体* 以及 snake_case_var。
+
+~~~~markdown
+```
+## 围栏内的假标题不应切章
+```
+~~~~
+
+# 第二章 终点
+
+抵达终章正文。
+''';
+      final parsed = MarkdownParser.parseSingleFile(md, fallbackTitle: '回退');
+      expect(parsed.metadata.title, '块标量测试');
+      expect(parsed.metadata.description, '第一行简介\n第二行简介');
+      expect(parsed.chapters, hasLength(2));
+      expect(parsed.chapters[0].title, '第一章 起点');
+      expect(parsed.chapters[0].content, contains('粗斜体'));
+      expect(parsed.chapters[0].content, contains('斜体'));
+      expect(parsed.chapters[0].content, contains('snake_case_var'));
+      expect(parsed.chapters[0].content, isNot(contains('*斜体*')));
+      expect(parsed.chapters[0].content, contains('## 围栏内的假标题不应切章'));
+      expect(parsed.chapters[1].title, '第二章 终点');
+    });
+
+    test('目录导入优先采用伴随文件元数据且第一章 title 不覆盖书名，支持 .markdown 与空章过滤',
+        () async {
+      final dir = Directory(p.join(tempDir.path, '长安夜话'))..createSync();
+      await File(p.join(dir.path, 'index.markdown')).writeAsString('''---
+author: 伴随作者
+description: 伴随简介
+---
+''');
+      await File(p.join(dir.path, '01-开篇.markdown')).writeAsString('''---
+title: 第一章的Frontmatter标题
+author: 章节作者不应覆盖
+---
+
+# 第一章 夜雨
+
+长安城灯火初上。
+''');
+      // 仅含标题无正文的文件应被跳过
+      await File(p.join(dir.path, '02-空章.md')).writeAsString('# 第二章 空章\n\n');
+
+      final parsed = await MarkdownParser.parseDirectory(dir.path);
+      expect(parsed.metadata.title, '长安夜话');
+      expect(parsed.metadata.author, '伴随作者');
+      expect(parsed.metadata.description, '伴随简介');
+      expect(parsed.chapters, hasLength(1));
+      expect(parsed.chapters.single.title, '第一章 夜雨');
+
+      // 全空目录应报错
+      final emptyDir = Directory(p.join(tempDir.path, '全空目录'))..createSync();
+      await File(p.join(emptyDir.path, '01.md')).writeAsString('# 仅标题\n');
+      await expectLater(
+        () => MarkdownParser.parseDirectory(emptyDir.path),
+        throwsArgumentError,
+      );
+    });
+
+    test('目录重导章节哈希一致时复用书籍并回填新增封面与作者信息', () async {
+      final dir = Directory(p.join(tempDir.path, '重导之书'))..createSync();
+      await File(p.join(dir.path, '01.md')).writeAsString('# 第一章\n\n相同正文内容。');
+
+      final first = await bookService.importMarkdownDirectory(dir.path);
+      expect(first.coverPath, isNull);
+      expect(first.author, isEmpty);
+
+      // 后来补上伴随元数据与封面再重导
+      await File(p.join(dir.path, 'index.md')).writeAsString('''---
+author: 补齐作者
+description: 补齐简介
+---
+''');
+      await File(p.join(dir.path, 'cover.png')).writeAsBytes([137, 80, 78, 71]);
+
+      final second = await bookService.importMarkdownDirectory(dir.path);
+      expect(second.id, first.id);
+      expect(second.author, '补齐作者');
+      expect(second.description, '补齐简介');
+      expect(second.coverPath, isNotNull);
+      expect((await bookDao.getAllBooks()), hasLength(1));
+    });
   });
 }

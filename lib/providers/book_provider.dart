@@ -5,6 +5,7 @@ import '../database/app_database.dart';
 import '../models/book_reading_status.dart';
 import '../models/book_shelf_options.dart';
 import '../services/book_service.dart';
+import 'book_wiki_provider.dart';
 import 'database_provider.dart';
 import 'note_provider.dart';
 import 'preferences_provider.dart';
@@ -195,11 +196,24 @@ class BooksNotifier extends AsyncNotifier<List<Book>> {
     }
   }
 
+  Future<void> _cleanupBookWiki(Iterable<int> bookIds) async {
+    try {
+      final store = ref.read(bookWikiStoreProvider);
+      for (final id in bookIds) {
+        await store.deleteAllForBook(id);
+        ref.invalidate(bookWikiEntriesProvider(id));
+      }
+    } on UnimplementedError {
+      // 测试环境未注入 SharedPreferences 时跳过档案清理。
+    }
+  }
+
   /// 失败会往上抛，和 [deleteBooks] 一致：调用方要能给用户报错。
   Future<void> deleteBook(int bookId) async {
     state = const AsyncValue.loading();
     try {
       await ref.read(bookServiceProvider).deleteBook(bookId);
+      await _cleanupBookWiki([bookId]);
       state = AsyncValue.data(
         await ref.read(bookServiceProvider).getAllBooks(),
       );
@@ -261,6 +275,7 @@ class BooksNotifier extends AsyncNotifier<List<Book>> {
     state = const AsyncValue.loading();
     try {
       await ref.read(bookServiceProvider).deleteBooks(bookIds);
+      await _cleanupBookWiki(bookIds);
       state = AsyncValue.data(
         await ref.read(bookServiceProvider).getAllBooks(),
       );

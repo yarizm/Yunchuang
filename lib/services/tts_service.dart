@@ -12,6 +12,7 @@ import '../models/tts_highlight.dart';
 import '../providers/preferences_provider.dart';
 import '../utils/sentence_splitter.dart';
 import 'external_tts.dart';
+import 'text_cleanup_service.dart';
 
 final ttsServiceProvider = ChangeNotifierProvider<TTSService>((ref) {
   final preferences = ref.watch(sharedPreferencesProvider);
@@ -159,24 +160,99 @@ class TTSService extends ChangeNotifier {
   String? _lastError;
   bool _disposed = false;
   String Function(String text)? _speechPreprocessor;
+  TextCleanupMappedResult Function(String text)? _mappedSpeechPreprocessor;
+  Object? _speechPreprocessorOwner;
 
   /// 配置听书发音预处理（如多音字纠音词典、跳过括号旁白）。
   ///
   /// 仅转换发给语音引擎的文本，不改动章节原文偏移与正文高亮区间。
-  void setSpeechPreprocessor(String Function(String text)? preprocessor) {
-    if (identical(_speechPreprocessor, preprocessor)) return;
+  void setSpeechPreprocessor(
+    String Function(String text)? preprocessor, {
+    Object? owner,
+  }) {
+    if (preprocessor == null) {
+      clearSpeechPreprocessor(owner: owner);
+      return;
+    }
+    if (identical(_speechPreprocessor, preprocessor) &&
+        _mappedSpeechPreprocessor == null &&
+        identical(_speechPreprocessorOwner, owner)) {
+      return;
+    }
     _speechPreprocessor = preprocessor;
-    _audioCache.clear();
+    _mappedSpeechPreprocessor = null;
+    _speechPreprocessorOwner = owner;
+    _invalidatePreparedExternalAudio();
   }
 
-  String _applySpeechPreprocessor(String raw) {
-    final preprocessor = _speechPreprocessor;
-    if (preprocessor == null) return raw;
-    try {
-      return preprocessor(raw);
-    } catch (_) {
-      return raw;
+  /// 配置带字符偏移映射的听书发音预处理，保证不等长替换或删除注释后句级高亮精确对齐。
+  void setMappedSpeechPreprocessor(
+    TextCleanupMappedResult Function(String text)? preprocessor, {
+    Object? owner,
+  }) {
+    if (preprocessor == null) {
+      clearSpeechPreprocessor(owner: owner);
+      return;
     }
+    if (identical(_mappedSpeechPreprocessor, preprocessor) &&
+        _speechPreprocessor == null &&
+        identical(_speechPreprocessorOwner, owner)) {
+      return;
+    }
+    _speechPreprocessor = null;
+    _mappedSpeechPreprocessor = preprocessor;
+    _speechPreprocessorOwner = owner;
+    _invalidatePreparedExternalAudio();
+  }
+
+  /// 清理听书发音预处理；若传入 [owner]，仅当当前持有者匹配时才清空，防止路由退出竞态误清下一本书的规则。
+  void clearSpeechPreprocessor({Object? owner}) {
+    if (owner != null &&
+        _speechPreprocessorOwner != null &&
+        !identical(_speechPreprocessorOwner, owner)) {
+      return;
+    }
+    if (_speechPreprocessor == null &&
+        _mappedSpeechPreprocessor == null &&
+        _speechPreprocessorOwner == null) {
+      return;
+    }
+    _speechPreprocessor = null;
+    _mappedSpeechPreprocessor = null;
+    _speechPreprocessorOwner = null;
+    _invalidatePreparedExternalAudio();
+  }
+
+  void _invalidatePreparedExternalAudio() {
+    _audioCache.clear();
+    if (_externalAudioLoaded) {
+      _externalAudioLoaded = false;
+      _externalRequest++;
+      if (_status == TTSStatus.paused && usesExternalEngine) {
+        unawaited(_audioPlayer?.stop());
+      }
+    }
+  }
+
+  ({String text, List<int>? spokenToRaw}) _preprocessUnitText(String raw) {
+    final mapped = _mappedSpeechPreprocessor;
+    if (mapped != null) {
+      try {
+        final result = mapped(raw);
+        return (text: result.text, spokenToRaw: result.spokenToRaw);
+      } catch (_) {
+        return (text: raw, spokenToRaw: null);
+      }
+    }
+    final plain = _speechPreprocessor;
+    if (plain != null) {
+      try {
+        return (text: plain(raw), spokenToRaw: null);
+      } catch (_) {
+        return (text: raw, spokenToRaw: null);
+      }
+    }
+    return (text: raw, spokenToRaw: null);
   }
   bool _ignoreCancel = false;
 
@@ -287,7 +363,7 @@ class TTSService extends ChangeNotifier {
       final unit = _currentUnit;
       if (unit == null || _status != TTSStatus.playing) return;
       final offset =
-          (unit.start + startOffset).clamp(unit.start, unit.end).toInt();
+          unit.mapOffsetToRaw(startOffset).clamp(unit.start, unit.end).toInt();
       _setOffset(offset);
       // 引擎报了读到哪个字，就在段落里再标出正在读的那一句。
       final sentences = _sentences ??= SentenceSplitter.split(_currentText);
@@ -549,9 +625,23 @@ class TTSService extends ChangeNotifier {
             ? _groupShortParagraphs(text, range.start, range.end)
             : range.end;
         final rawUnit = text.substring(range.start, unitEnd);
-        final spoken = _applySpeechPreprocessor(rawUnit).trim();
+        final preprocessed = _preprocessUnitText(rawUnit);
+        final rawSpoken = preprocessed.text;
+        final trimmedLeft = rawSpoken.trimLeft();
+        final trimStart = rawSpoken.length - trimmedLeft.length;
+        final spoken = trimmedLeft.trimRight();
+        final trimEnd = trimStart + spoken.length;
         if (spoken.isNotEmpty && _hasSpeakableText(spoken, 0, spoken.length)) {
-          return _SpeechUnit(range.start, unitEnd, spoken);
+          final fullMap = preprocessed.spokenToRaw;
+          final trimmedMap = fullMap != null && fullMap.length >= trimEnd + 1
+              ? fullMap.sublist(trimStart, trimEnd + 1)
+              : null;
+          return _SpeechUnit(
+            range.start,
+            unitEnd,
+            spoken,
+            spokenToRaw: trimmedMap,
+          );
         }
         start = unitEnd > start
             ? unitEnd
@@ -1084,6 +1174,26 @@ class _SpeechUnit {
   final int start;
   final int end;
   final String text;
+  final List<int>? spokenToRaw;
 
-  const _SpeechUnit(this.start, this.end, this.text);
+  const _SpeechUnit(
+    this.start,
+    this.end,
+    this.text, {
+    this.spokenToRaw,
+  });
+
+  int mapOffsetToRaw(int spokenOffset) {
+    final map = spokenToRaw;
+    if (map != null && map.isNotEmpty) {
+      final idx = spokenOffset.clamp(0, map.length - 1).toInt();
+      return start + map[idx];
+    }
+    final rawLength = end - start;
+    if (text.isNotEmpty && text.length != rawLength) {
+      final clamped = spokenOffset.clamp(0, text.length).toInt();
+      return start + (clamped * rawLength / text.length).round();
+    }
+    return start + spokenOffset;
+  }
 }

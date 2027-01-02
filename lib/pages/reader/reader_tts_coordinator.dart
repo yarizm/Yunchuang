@@ -42,6 +42,8 @@ class ReaderTtsCoordinator {
   final Future<bool> Function(String chapterTitle, int percent)
       onConfirmResumeCheckpoint;
   final void Function(String content) onShowTtsPanel;
+  final String Function(int chapterIndex)? getReadableText;
+  final VoidCallback? onSyncSpeechPreprocessor;
 
   /// 翻页模式下当前章各页的起点，听书从屏幕正中开始读时用。
   List<int> _pageStarts = const [];
@@ -73,9 +75,15 @@ class ReaderTtsCoordinator {
     required this.onMessage,
     required this.onConfirmResumeCheckpoint,
     required this.onShowTtsPanel,
+    this.getReadableText,
+    this.onSyncSpeechPreprocessor,
     Future<void> Function()? waitEndOfFrame,
   }) : waitEndOfFrame =
             waitEndOfFrame ?? (() => WidgetsBinding.instance.endOfFrame);
+
+  String _readableTextAt(int chapterIndex) =>
+      getReadableText?.call(chapterIndex) ??
+      chapterStore.readableTextAt(chapterIndex);
 
   void attach() {
     ttsService.addListener(_handleCheckpointStateChanged);
@@ -94,7 +102,7 @@ class ReaderTtsCoordinator {
     mediaSession?.detach(ttsService);
     ttsService.onHighlightChanged = null;
     ttsService.onContentCompleted = null;
-    ttsService.setSpeechPreprocessor(null);
+    ttsService.clearSpeechPreprocessor(owner: this);
     unawaited(ttsService.stop());
   }
 
@@ -164,6 +172,7 @@ class ReaderTtsCoordinator {
   }
 
   Future<void> prepareForPlayback() async {
+    onSyncSpeechPreprocessor?.call();
     final loading = _bookTtsSettingsLoad;
     if (loading != null) await loading;
     if (ttsService.sleepTimerOption == TTSSleepTimerOption.off &&
@@ -306,7 +315,7 @@ class ReaderTtsCoordinator {
     if (wasEmpty && rawContent.isNotEmpty) {
       onContentUpdated();
     }
-    final readableContent = chapterStore.readableTextAt(chapterIndex);
+    final readableContent = _readableTextAt(chapterIndex);
     if (readableContent.isEmpty ||
         checkpoint.characterOffset >= readableContent.length) {
       await checkpointStore.clear();
@@ -343,7 +352,7 @@ class ReaderTtsCoordinator {
         chapterIndex >= chapterStore.chapterContents.length) {
       return;
     }
-    final content = chapterStore.readableTextAt(chapterIndex);
+    final content = _readableTextAt(chapterIndex);
     if (content.trim().isEmpty) return;
 
     final resolvedOffset = ReaderChapterStore.resolveSelectionOffset(
@@ -376,7 +385,7 @@ class ReaderTtsCoordinator {
     }
     await prepareForPlayback();
     if (!isMounted() || chapterIndex != controller.currentChapterIndex) return;
-    final content = chapterStore.readableTextAt(chapterIndex);
+    final content = _readableTextAt(chapterIndex);
     _attachToChapter();
     final started = await ttsService.playFromOffset(
       content,
@@ -534,7 +543,7 @@ class ReaderTtsCoordinator {
         }
       }
 
-      final content = chapterStore.readableTextAt(targetIndex);
+      final content = _readableTextAt(targetIndex);
       if (content.trim().isEmpty) {
         ttsService.cancelSleepTimer();
         if (isMounted()) {

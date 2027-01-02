@@ -107,6 +107,39 @@ seriesIndex: 1
       expect(books.first.title, 'single-book');
       expect(books.first.chapters.map((c) => c.path).toList(), ['01.md', '02.md']);
     });
+
+    test('存在 ReadingNotes 回写目录时不自导入，也不破坏平铺单书仓库识别', () {
+      final adapter = GitHubBookSourceAdapter();
+      const cfg = BookSourceConfig(
+        id: 'gh-3',
+        type: BookSourceType.github,
+        name: '单书含笔记',
+        url: 'yarizm/flat-novel',
+      );
+      final books = adapter.discoverBooksFromTree(
+        config: cfg,
+        owner: 'yarizm',
+        repo: 'flat-novel',
+        branch: 'main',
+        entries: const [
+          (relPath: '01.md', fullPath: '01.md', sha: 's1'),
+          (relPath: '02.md', fullPath: '02.md', sha: 's2'),
+          (
+            relPath: 'ReadingNotes/flat-novel.md',
+            fullPath: 'ReadingNotes/flat-novel.md',
+            sha: 'rn1',
+          ),
+          (
+            relPath: '_notes/memo.md',
+            fullPath: '_notes/memo.md',
+            sha: 'rn2',
+          ),
+        ],
+      );
+      expect(books, hasLength(1));
+      expect(books.first.title, 'flat-novel');
+      expect(books.first.chapters.map((c) => c.path).toList(), ['01.md', '02.md']);
+    });
   });
 
   group('OpdsBookSourceAdapter', () {

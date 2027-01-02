@@ -94,6 +94,65 @@ void main() {
     expect(store.entriesForBook(1).length, 2);
   });
 
+  test('同名无 id 归档绝不合并隐藏的剧透词条，且显式编辑不放宽防剧透边界', () async {
+    var clock = DateTime.utc(2026, 12, 30, 12, 0);
+    final store = BookWikiStore(prefs, now: () => clock);
+
+    final spoilerEntry = await store.upsertEntry(
+      bookId: 9,
+      name: '守塔人',
+      category: BookWikiCategory.character,
+      summary: '第 50 章揭露的终极反派真相。',
+      recordedChapterIndex: 49,
+      recordedChapterTitle: '第五十章 真相',
+      sourceReferences: const [
+        AiSourceReference(
+          type: 'chapter',
+          title: '第五十章 真相',
+          snippet: '终极反转剧透原文。',
+          bookId: 9,
+          chapterId: 500,
+        ),
+      ],
+    );
+
+    // 读者在第 3 章（strict）保存同名词条，应独立建卡且不得继承第 50 章出处
+    clock = clock.add(const Duration(minutes: 1));
+    final safeEntry = await store.upsertEntry(
+      bookId: 9,
+      name: '守塔人',
+      category: BookWikiCategory.character,
+      summary: '前期出场的温和老者。',
+      recordedChapterIndex: 2,
+      recordedChapterTitle: '第三章 初遇',
+    );
+    expect(safeEntry.id, isNot(spoilerEntry.id));
+    expect(safeEntry.sourceReferences, isEmpty);
+    expect(store.entriesForBook(9).length, 2);
+
+    final strictAtCh3 = store.visibleEntriesForBook(
+      9,
+      spoilerLevel: SpoilerProtectionLevel.strict,
+      currentChapterIndex: 2,
+    );
+    expect(strictAtCh3.visible.map((e) => e.id), [safeEntry.id]);
+    expect(strictAtCh3.hiddenSpoilerCount, 1);
+
+    // 显式编辑原剧透词条即使传入更早章节号，也不能把 recordedChapterIndex 降级
+    clock = clock.add(const Duration(minutes: 1));
+    final editedSpoiler = await store.upsertEntry(
+      id: spoilerEntry.id,
+      bookId: 9,
+      name: '守塔人',
+      category: BookWikiCategory.character,
+      summary: '修正错别字后的第 50 章真相。',
+      recordedChapterIndex: 1,
+      recordedChapterTitle: '第二章',
+    );
+    expect(editedSpoiler.recordedChapterIndex, 49);
+    expect(editedSpoiler.recordedChapterTitle, '第五十章 真相');
+  });
+
   test('guessEntityNameFromQuestion 能从常见追问提取词条名称', () {
     expect(
       BookWikiStore.guessEntityNameFromQuestion('夏莉尔是谁？'),

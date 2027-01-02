@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
@@ -113,6 +115,9 @@ class QuoteCardSheet extends StatefulWidget {
 
 class _QuoteCardSheetState extends State<QuoteCardSheet> {
   final GlobalKey _cardBoundaryKey = GlobalKey();
+  final GlobalKey _shareButtonKey = GlobalKey();
+  final GlobalKey<ScaffoldMessengerState> _messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
   QuoteCardTheme _cardTheme = QuoteCardTheme.xuanPaper;
   bool _showCommentary = true;
   bool _showChapter = true;
@@ -124,10 +129,39 @@ class _QuoteCardSheetState extends State<QuoteCardSheet> {
   bool get _hasChapter =>
       widget.chapterTitle != null && widget.chapterTitle!.trim().isNotEmpty;
 
+  void _showSnackBar(String message) {
+    final messenger =
+        _messengerKey.currentState ?? ScaffoldMessenger.maybeOf(context);
+    messenger
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
+  }
+
   Future<Uint8List?> _renderPngBytes() async {
-    final renderObject = _cardBoundaryKey.currentContext?.findRenderObject();
+    var renderObject = _cardBoundaryKey.currentContext?.findRenderObject();
     if (renderObject is! RenderRepaintBoundary) return null;
-    final image = await renderObject.toImage(pixelRatio: 3.0);
+    if (renderObject.debugNeedsPaint) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) return null;
+      renderObject = _cardBoundaryKey.currentContext?.findRenderObject();
+      if (renderObject is! RenderRepaintBoundary) return null;
+    }
+    final size = renderObject.size;
+    if (size.isEmpty) return null;
+    const maxSidePx = 4096.0;
+    const maxTotalPixels = 12000000.0;
+    final longestSide = math.max(size.width, size.height);
+    final area = size.width * size.height;
+    var pixelRatio = 3.0;
+    if (longestSide > 0) {
+      pixelRatio = math.min(pixelRatio, maxSidePx / longestSide);
+    }
+    if (area > 0) {
+      pixelRatio = math.min(pixelRatio, math.sqrt(maxTotalPixels / area));
+    }
+    pixelRatio = pixelRatio.clamp(1.0, 3.0).toDouble();
+
+    final image = await renderObject.toImage(pixelRatio: pixelRatio);
     try {
       final byteData = await image.toByteData(format: ui.ImageByteFormat.png);
       return byteData?.buffer.asUint8List();
@@ -136,13 +170,60 @@ class _QuoteCardSheetState extends State<QuoteCardSheet> {
     }
   }
 
+  static String _truncateUtf16Safe(String input, int maxCodeUnits) {
+    if (input.length <= maxCodeUnits) return input;
+    var end = maxCodeUnits;
+    if (end > 0) {
+      final last = input.codeUnitAt(end - 1);
+      if (last >= 0xD800 && last <= 0xDBFF) {
+        end -= 1;
+      }
+    }
+    return input.substring(0, end);
+  }
+
   String _suggestedFileName() {
-    final safeBook = widget.bookTitle
+    final cleaned = widget.bookTitle
         .replaceAll(RegExp(r'[\\/:*?"<>|\r\n]+'), '_')
         .trim();
+    final safeBook = _truncateUtf16Safe(cleaned, 40).trim();
     final base = safeBook.isEmpty ? 'quote_card' : '${safeBook}_书摘';
     final stamp = DateTime.now().millisecondsSinceEpoch;
     return '${base}_$stamp.png';
+  }
+
+  Future<Directory> _ensureShareTempDir() async {
+    final tempDir = await getTemporaryDirectory();
+    final cardsDir = Directory(p.join(tempDir.path, 'quote_cards'));
+    if (!await cardsDir.exists()) {
+      await cardsDir.create(recursive: true);
+    }
+    unawaited(_pruneOldShareCards(cardsDir));
+    return cardsDir;
+  }
+
+  Future<void> _pruneOldShareCards(Directory cardsDir) async {
+    try {
+      final cutoff = DateTime.now().subtract(const Duration(hours: 24));
+      await for (final entity in cardsDir.list()) {
+        if (entity is! File || !entity.path.toLowerCase().endsWith('.png')) {
+          continue;
+        }
+        final stat = await entity.stat();
+        if (stat.modified.isBefore(cutoff)) {
+          await entity.delete();
+        }
+      }
+    } catch (_) {
+      // 清理临时缓存失败不影响分享主流程。
+    }
+  }
+
+  Rect? _shareOriginRect() {
+    final box = _shareButtonKey.currentContext?.findRenderObject();
+    if (box is! RenderBox || !box.hasSize) return null;
+    final topLeft = box.localToGlobal(Offset.zero);
+    return topLeft & box.size;
   }
 
   Future<void> _shareCard() async {
@@ -153,18 +234,17 @@ class _QuoteCardSheetState extends State<QuoteCardSheet> {
       if (bytes == null || bytes.isEmpty) {
         throw StateError('生成图片失败，请稍后重试');
       }
-      final tempDir = await getTemporaryDirectory();
-      final outPath = p.join(tempDir.path, _suggestedFileName());
+      final cardsDir = await _ensureShareTempDir();
+      final outPath = p.join(cardsDir.path, _suggestedFileName());
       await File(outPath).writeAsBytes(bytes, flush: true);
       await Share.shareXFiles(
         [XFile(outPath, mimeType: 'image/png')],
         text: '摘自《${widget.bookTitle}》',
+        sharePositionOrigin: _shareOriginRect(),
       );
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('分享书摘卡片失败：$error')),
-      );
+      _showSnackBar('分享书摘卡片失败：$error');
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
@@ -189,14 +269,10 @@ class _QuoteCardSheetState extends State<QuoteCardSheet> {
           savePath.toLowerCase().endsWith('.png') ? savePath : '$savePath.png';
       await File(normalized).writeAsBytes(bytes, flush: true);
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('已保存书摘图片：${p.basename(normalized)}')),
-      );
+      _showSnackBar('已保存书摘图片：${p.basename(normalized)}');
     } catch (error) {
       if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('保存书摘卡片失败：$error')),
-      );
+      _showSnackBar('保存书摘卡片失败：$error');
     } finally {
       if (mounted) setState(() => _exporting = false);
     }
@@ -222,9 +298,7 @@ class _QuoteCardSheetState extends State<QuoteCardSheet> {
 
     await Clipboard.setData(ClipboardData(text: buffer.toString()));
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('已复制书摘文字')),
-    );
+    _showSnackBar('已复制书摘文字');
   }
 
   @override
@@ -232,171 +306,197 @@ class _QuoteCardSheetState extends State<QuoteCardSheet> {
     final theme = Theme.of(context);
     final isDesktop =
         Platform.isWindows || Platform.isLinux || Platform.isMacOS;
+    final supportsSystemShare = !Platform.isLinux;
 
     return ConstrainedBox(
       constraints: BoxConstraints(
         maxHeight: MediaQuery.sizeOf(context).height * 0.9,
       ),
-      child: Material(
-        color: theme.colorScheme.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        clipBehavior: Clip.antiAlias,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
-              child: Row(
-                children: [
-                  Icon(
-                    Icons.style_outlined,
-                    size: 20,
-                    color: theme.colorScheme.primary,
-                  ),
-                  const SizedBox(width: 8),
-                  Expanded(
-                    child: Text(
-                      '书摘金句卡片',
-                      style: theme.textTheme.titleMedium?.copyWith(
-                        fontWeight: FontWeight.w700,
+      child: ScaffoldMessenger(
+        key: _messengerKey,
+        child: ClipRRect(
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          child: Scaffold(
+            backgroundColor: theme.colorScheme.surface,
+            body: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.style_outlined,
+                        size: 20,
+                        color: theme.colorScheme.primary,
                       ),
-                    ),
-                  ),
-                  IconButton(
-                    tooltip: '关闭',
-                    icon: const Icon(Icons.close),
-                    onPressed: () => Navigator.of(context).pop(),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            Flexible(
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    Center(
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 420),
-                        child: RepaintBoundary(
-                          key: _cardBoundaryKey,
-                          child: _QuoteCardCanvas(
-                            cardTheme: _cardTheme,
-                            quote: widget.quote.trim(),
-                            commentary:
-                                _hasCommentary && _showCommentary
-                                    ? widget.commentary!.trim()
-                                    : null,
-                            bookTitle: widget.bookTitle.trim(),
-                            author: widget.author?.trim(),
-                            chapterTitle:
-                                _hasChapter && _showChapter
-                                    ? widget.chapterTitle!.trim()
-                                    : null,
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          '书摘金句卡片',
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
                       ),
-                    ),
-                    const SizedBox(height: 16),
-                    Text(
-                      '纸张风格',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        color: theme.colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        for (final option in QuoteCardTheme.values)
-                          ChoiceChip(
-                            key: ValueKey('quote-theme-${option.name}'),
-                            avatar: Container(
-                              width: 14,
-                              height: 14,
-                              decoration: BoxDecoration(
-                                color: option.background,
-                                shape: BoxShape.circle,
-                                border: Border.all(
-                                  color: option.accent,
-                                  width: 1.5,
-                                ),
-                              ),
-                            ),
-                            label: Text(option.label),
-                            selected: _cardTheme == option,
-                            onSelected: (_) =>
-                                setState(() => _cardTheme = option),
-                          ),
-                      ],
-                    ),
-                    if (_hasCommentary || _hasChapter) ...[
-                      const SizedBox(height: 12),
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        children: [
-                          if (_hasCommentary)
-                            FilterChip(
-                              key: const Key('quote-toggle-commentary'),
-                              label: const Text('包含我的批注'),
-                              selected: _showCommentary,
-                              onSelected: (v) =>
-                                  setState(() => _showCommentary = v),
-                            ),
-                          if (_hasChapter)
-                            FilterChip(
-                              key: const Key('quote-toggle-chapter'),
-                              label: const Text('显示章节名'),
-                              selected: _showChapter,
-                              onSelected: (v) =>
-                                  setState(() => _showChapter = v),
-                            ),
-                        ],
+                      IconButton(
+                        tooltip: '关闭',
+                        icon: const Icon(Icons.close),
+                        onPressed: () => Navigator.of(context).pop(),
                       ),
                     ],
-                    const SizedBox(height: 18),
-                    Wrap(
-                      spacing: 10,
-                      runSpacing: 8,
-                      alignment: WrapAlignment.end,
+                  ),
+                ),
+                const Divider(height: 1),
+                Flexible(
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(20, 16, 20, 20),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        TextButton.icon(
-                          key: const Key('quote-copy-text-button'),
-                          onPressed: _exporting ? null : _copyQuoteText,
-                          icon: const Icon(Icons.copy_rounded, size: 18),
-                          label: const Text('复制文字'),
-                        ),
-                        if (isDesktop)
-                          OutlinedButton.icon(
-                            key: const Key('quote-save-png-button'),
-                            onPressed: _exporting ? null : _saveCardToFile,
-                            icon: const Icon(Icons.save_alt_rounded, size: 18),
-                            label: const Text('保存 PNG'),
+                        Center(
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxWidth: 420),
+                            child: RepaintBoundary(
+                              key: _cardBoundaryKey,
+                              child: _QuoteCardCanvas(
+                                cardTheme: _cardTheme,
+                                quote: widget.quote.trim(),
+                                commentary: _hasCommentary && _showCommentary
+                                    ? widget.commentary!.trim()
+                                    : null,
+                                bookTitle: widget.bookTitle.trim(),
+                                author: widget.author?.trim(),
+                                chapterTitle: _hasChapter && _showChapter
+                                    ? widget.chapterTitle!.trim()
+                                    : null,
+                              ),
+                            ),
                           ),
-                        FilledButton.icon(
-                          key: const Key('quote-share-png-button'),
-                          onPressed: _exporting ? null : _shareCard,
-                          icon: _exporting
-                              ? const SizedBox(
-                                  width: 16,
-                                  height: 16,
-                                  child:
-                                      CircularProgressIndicator(strokeWidth: 2),
-                                )
-                              : const Icon(Icons.share_rounded, size: 18),
-                          label: Text(_exporting ? '生成中…' : '分享卡片'),
+                        ),
+                        const SizedBox(height: 16),
+                        Text(
+                          '纸张风格',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: theme.colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            for (final option in QuoteCardTheme.values)
+                              ChoiceChip(
+                                key: ValueKey('quote-theme-${option.name}'),
+                                avatar: Container(
+                                  width: 14,
+                                  height: 14,
+                                  decoration: BoxDecoration(
+                                    color: option.background,
+                                    shape: BoxShape.circle,
+                                    border: Border.all(
+                                      color: option.accent,
+                                      width: 1.5,
+                                    ),
+                                  ),
+                                ),
+                                label: Text(option.label),
+                                selected: _cardTheme == option,
+                                onSelected: (_) =>
+                                    setState(() => _cardTheme = option),
+                              ),
+                          ],
+                        ),
+                        if (_hasCommentary || _hasChapter) ...[
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 6,
+                            children: [
+                              if (_hasCommentary)
+                                FilterChip(
+                                  key: const Key('quote-toggle-commentary'),
+                                  label: const Text('包含我的批注'),
+                                  selected: _showCommentary,
+                                  onSelected: (v) =>
+                                      setState(() => _showCommentary = v),
+                                ),
+                              if (_hasChapter)
+                                FilterChip(
+                                  key: const Key('quote-toggle-chapter'),
+                                  label: const Text('显示章节名'),
+                                  selected: _showChapter,
+                                  onSelected: (v) =>
+                                      setState(() => _showChapter = v),
+                                ),
+                            ],
+                          ),
+                        ],
+                        const SizedBox(height: 18),
+                        Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.end,
+                          children: [
+                            TextButton.icon(
+                              key: const Key('quote-copy-text-button'),
+                              onPressed: _exporting ? null : _copyQuoteText,
+                              icon: const Icon(Icons.copy_rounded, size: 18),
+                              label: const Text('复制文字'),
+                            ),
+                            if (isDesktop && !supportsSystemShare)
+                              FilledButton.icon(
+                                key: const Key('quote-save-png-button'),
+                                onPressed: _exporting ? null : _saveCardToFile,
+                                icon: _exporting
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(
+                                        Icons.save_alt_rounded,
+                                        size: 18,
+                                      ),
+                                label: Text(_exporting ? '生成中…' : '保存 PNG'),
+                              )
+                            else if (isDesktop)
+                              OutlinedButton.icon(
+                                key: const Key('quote-save-png-button'),
+                                onPressed: _exporting ? null : _saveCardToFile,
+                                icon: const Icon(
+                                  Icons.save_alt_rounded,
+                                  size: 18,
+                                ),
+                                label: const Text('保存 PNG'),
+                              ),
+                            if (supportsSystemShare)
+                              FilledButton.icon(
+                                key: _shareButtonKey,
+                                onPressed: _exporting ? null : _shareCard,
+                                icon: _exporting
+                                    ? const SizedBox(
+                                        width: 16,
+                                        height: 16,
+                                        child: CircularProgressIndicator(
+                                          strokeWidth: 2,
+                                        ),
+                                      )
+                                    : const Icon(Icons.share_rounded, size: 18),
+                                label: Text(_exporting ? '生成中…' : '分享卡片'),
+                              ),
+                          ],
                         ),
                       ],
                     ),
-                  ],
+                  ),
                 ),
-              ),
+              ],
             ),
-          ],
+          ),
         ),
       ),
     );

@@ -251,6 +251,34 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
     final content = message.content.trim();
     if (bookId == null || content.isEmpty) return;
 
+    final scope = message.readingScope;
+    var createdUnderFullBook =
+        _controller.spoilerProtectionLevel == SpoilerProtectionLevel.fullBook ||
+            scope == null ||
+            scope.includesUnboundedText ||
+            scope.bookId != bookId;
+    var recordedChapterIndex = contextInfo.currentChapterOrder;
+    var recordedChapterTitle = contextInfo.currentChapterTitle;
+
+    if (!createdUnderFullBook) {
+      try {
+        final scopeChapter = await ref
+            .read(bookDaoProvider)
+            .getChapterSummaryForBook(bookId, scope.chapterId);
+        if (scopeChapter == null) {
+          // 章节已变更（例如重新分章）无法确认安全边界时，保守按全书模式归档。
+          createdUnderFullBook = true;
+        } else if (recordedChapterIndex == null ||
+            scopeChapter.sortOrder > recordedChapterIndex) {
+          recordedChapterIndex = scopeChapter.sortOrder;
+          recordedChapterTitle = scopeChapter.title;
+        }
+      } catch (_) {
+        createdUnderFullBook = true;
+      }
+    }
+    if (!mounted) return;
+
     final precedingUser = _controller.precedingUserMessageFor(message);
     String? selectionAttachment;
     if (precedingUser != null) {
@@ -272,11 +300,10 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
       bookId: bookId,
       initialName: guessedName,
       initialSummary: content,
-      currentChapterIndex: contextInfo.currentChapterOrder,
-      currentChapterTitle: contextInfo.currentChapterTitle,
+      currentChapterIndex: recordedChapterIndex,
+      currentChapterTitle: recordedChapterTitle,
       sourceReferences: message.sourceReferences,
-      createdUnderFullBook:
-          _controller.spoilerProtectionLevel == SpoilerProtectionLevel.fullBook,
+      createdUnderFullBook: createdUnderFullBook,
     );
     if (saved != null && mounted) {
       _showFeedbackSnackBar('已存入设定档案「${saved.name}」', hideCurrent: true);

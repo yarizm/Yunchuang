@@ -1,6 +1,26 @@
 import 'dart:convert';
+import 'dart:math' as math;
 
 import '../models/text_cleanup_rule.dart';
+
+/// 带字符偏移映射的文本替换结果（用于听书纠音时把引擎进度精确映射回原文区间）。
+class TextCleanupMappedResult {
+  final String text;
+
+  /// 长度为 `text.length + 1`，`spokenToRaw[i]` 表示 [text] 偏移 `i` 对应的原文偏移。
+  final List<int> spokenToRaw;
+
+  const TextCleanupMappedResult({
+    required this.text,
+    required this.spokenToRaw,
+  });
+
+  int mapOffsetToRaw(int spokenOffset) {
+    if (spokenToRaw.isEmpty) return 0;
+    final idx = spokenOffset.clamp(0, spokenToRaw.length - 1);
+    return spokenToRaw[idx];
+  }
+}
 
 /// 文本净化规则执行器与常用模板。
 class TextCleanupService {
@@ -100,6 +120,107 @@ class TextCleanupService {
         if (rule.enabled && rule.appliesToTts) rule,
     ];
     return apply(text, ttsRules);
+  }
+
+  /// 对纯文本顺序应用 [rules] 并保留每个输出字符回指原文位置的映射表。
+  static TextCleanupMappedResult applyWithOffsetMap(
+    String text,
+    List<TextCleanupRule> rules,
+  ) {
+    var curText = text;
+    var curMap = List<int>.generate(text.length + 1, (i) => i);
+    if (text.isEmpty || rules.isEmpty) {
+      return TextCleanupMappedResult(text: curText, spokenToRaw: curMap);
+    }
+
+    for (final rule in rules) {
+      if (!rule.enabled || rule.pattern.isEmpty) continue;
+      final applied = _applySingleWithMap(curText, curMap, rule);
+      curText = applied.text;
+      curMap = applied.spokenToRaw;
+    }
+    return TextCleanupMappedResult(text: curText, spokenToRaw: curMap);
+  }
+
+  /// 仅应用听书阶段规则并返回精确偏移映射表。
+  static TextCleanupMappedResult applyForTtsWithOffsetMap(
+    String text,
+    List<TextCleanupRule> rules,
+  ) {
+    final ttsRules = [
+      for (final rule in rules)
+        if (rule.enabled && rule.appliesToTts) rule,
+    ];
+    return applyWithOffsetMap(text, ttsRules);
+  }
+
+  static TextCleanupMappedResult _applySingleWithMap(
+    String text,
+    List<int> prevMap,
+    TextCleanupRule rule,
+  ) {
+    final RegExp pattern;
+    if (rule.isRegex) {
+      try {
+        pattern = RegExp(
+          rule.pattern,
+          caseSensitive: rule.caseSensitive,
+          multiLine: true,
+        );
+      } on FormatException {
+        return TextCleanupMappedResult(text: text, spokenToRaw: prevMap);
+      }
+    } else {
+      pattern = RegExp(
+        RegExp.escape(rule.pattern),
+        caseSensitive: rule.caseSensitive,
+      );
+    }
+
+    final matches = pattern.allMatches(text).toList(growable: false);
+    if (matches.isEmpty) {
+      return TextCleanupMappedResult(text: text, spokenToRaw: prevMap);
+    }
+
+    final buffer = StringBuffer();
+    final nextMap = <int>[];
+    var cursor = 0;
+
+    for (final match in matches) {
+      if (match.start > cursor) {
+        buffer.write(text.substring(cursor, match.start));
+        for (var i = cursor; i < match.start; i++) {
+          nextMap.add(prevMap[i]);
+        }
+      }
+      final replacement = rule.isRegex
+          ? _expandBackreferences(rule.replacement, match)
+          : rule.replacement;
+      final rawStart = prevMap[match.start];
+      final rawEnd = prevMap[match.end];
+      final repLen = replacement.length;
+      if (repLen > 0) {
+        buffer.write(replacement);
+        final span = math.max(0, rawEnd - rawStart);
+        for (var j = 0; j < repLen; j++) {
+          nextMap.add(rawStart + (span * j ~/ repLen));
+        }
+      }
+      cursor = match.end;
+    }
+
+    if (cursor < text.length) {
+      buffer.write(text.substring(cursor));
+      for (var i = cursor; i < text.length; i++) {
+        nextMap.add(prevMap[i]);
+      }
+    }
+    nextMap.add(prevMap.last);
+
+    return TextCleanupMappedResult(
+      text: buffer.toString(),
+      spokenToRaw: nextMap,
+    );
   }
 
   /// 对 EPUB HTML 内容仅在标签外的文本节点上应用净化规则，保护 `<tag ...>` 属性与结构。

@@ -292,6 +292,9 @@ class GitHubBookSourceAdapter implements BookSourceAdapter {
     'images',
     'img',
     'scripts',
+    'readingnotes',
+    'reading_notes',
+    '_notes',
   };
 
   final Dio _dio;
