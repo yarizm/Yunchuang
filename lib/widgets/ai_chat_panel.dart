@@ -4,10 +4,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../models/book_wiki_entry.dart';
 import '../pages/settings/ai_provider_list.dart';
 import '../providers/ai/agent_models.dart';
 import '../providers/ai/ai_http.dart';
 import '../providers/ai/spoiler_protection_provider.dart';
+import '../providers/book_wiki_provider.dart';
 import '../providers/database_provider.dart';
 import '../providers/note_provider.dart';
 import '../theme/glass_page_route.dart';
@@ -15,6 +17,7 @@ import 'ai_chat/ai_chat_controller.dart';
 import 'ai_chat/ai_chat_sheets.dart';
 import 'ai_chat/ai_message_bubble.dart';
 import 'ai_chat/ai_persona_flow.dart';
+import 'ai_chat/book_wiki_sheet.dart';
 import 'ai_chat/chat_message.dart';
 import 'empty_state.dart';
 
@@ -242,6 +245,60 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
     }
   }
 
+  Future<void> _saveMessageToWiki(ChatMsg message) async {
+    final contextInfo = _controller.agentContext;
+    final bookId = contextInfo.bookId;
+    final content = message.content.trim();
+    if (bookId == null || content.isEmpty) return;
+
+    final precedingUser = _controller.precedingUserMessageFor(message);
+    String? selectionAttachment;
+    if (precedingUser != null) {
+      for (final attachment in precedingUser.attachments) {
+        if (attachment.kind == AiAttachment.selectionKind &&
+            attachment.content.trim().isNotEmpty) {
+          selectionAttachment = attachment.content.trim();
+          break;
+        }
+      }
+    }
+    final guessedName = BookWikiStore.guessEntityNameFromQuestion(
+      precedingUser?.content,
+      selectedText: selectionAttachment,
+    );
+
+    final saved = await showSaveToWikiDialog(
+      context,
+      bookId: bookId,
+      initialName: guessedName,
+      initialSummary: content,
+      currentChapterIndex: contextInfo.currentChapterOrder,
+      currentChapterTitle: contextInfo.currentChapterTitle,
+      sourceReferences: message.sourceReferences,
+      createdUnderFullBook:
+          _controller.spoilerProtectionLevel == SpoilerProtectionLevel.fullBook,
+    );
+    if (saved != null && mounted) {
+      _showFeedbackSnackBar('已存入设定档案「${saved.name}」', hideCurrent: true);
+    }
+  }
+
+  Future<void> _openBookWiki() async {
+    final ctx = _controller.agentContext;
+    final bookId = ctx.bookId;
+    if (bookId == null) return;
+    await showBookWikiSheet(
+      context,
+      bookId: bookId,
+      bookTitle: ctx.bookTitle ?? '当前书籍',
+      spoilerLevel: _controller.spoilerProtectionLevel,
+      currentChapterIndex: ctx.currentChapterOrder,
+      currentChapterTitle: ctx.currentChapterTitle,
+      onOpenReference: widget.onOpenReference,
+      onAskAiPrompt: (prompt) => unawaited(_send(prompt)),
+    );
+  }
+
   void _scrollToBottom({bool animated = true, bool force = false}) {
     final shouldFollow = force ||
         !_scrollCtrl.hasClients ||
@@ -279,44 +336,75 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
 
   Widget _buildModelHeader(BuildContext context) {
     final active = _controller.activeProvider;
-    if (_controller.initializing || active == null) {
+    final bookId = _controller.agentContext.bookId;
+    if (_controller.initializing || (active == null && bookId == null)) {
       return const SizedBox.shrink();
     }
     final theme = Theme.of(context);
-    final model = active.modelName.trim();
-    final label = model.isEmpty ? active.name : '${active.name} · $model';
+    var visibleWikiCount = 0;
+    if (bookId != null) {
+      final allWiki = ref.watch(bookWikiEntriesProvider(bookId));
+      visibleWikiCount = allWiki
+          .where(
+            (e) => e.isVisibleUnder(
+              spoilerLevel: _controller.spoilerProtectionLevel,
+              currentChapterIndex:
+                  _controller.agentContext.currentChapterOrder,
+            ),
+          )
+          .length;
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
       child: Row(
         children: [
-          Flexible(
-            child: ActionChip(
-              key: const Key('ai-chat-model-switcher'),
+          if (active != null)
+            Flexible(
+              child: ActionChip(
+                key: const Key('ai-chat-model-switcher'),
+                visualDensity: VisualDensity.compact,
+                avatar: Icon(
+                  Icons.smart_toy_outlined,
+                  size: 16,
+                  color: theme.colorScheme.primary,
+                ),
+                label: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: Text(
+                        active.modelName.trim().isEmpty
+                            ? active.name
+                            : '${active.name} · ${active.modelName.trim()}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                    ),
+                    const SizedBox(width: 2),
+                    const Icon(Icons.keyboard_arrow_down_rounded, size: 16),
+                  ],
+                ),
+                onPressed: _controller.loading
+                    ? null
+                    : () => unawaited(_showProviderSwitcher()),
+              ),
+            ),
+          if (bookId != null) ...[
+            if (active != null) const SizedBox(width: 8),
+            ActionChip(
+              key: const Key('ai-chat-book-wiki'),
               visualDensity: VisualDensity.compact,
               avatar: Icon(
-                Icons.smart_toy_outlined,
+                Icons.auto_stories_outlined,
                 size: 16,
                 color: theme.colorScheme.primary,
               ),
-              label: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Flexible(
-                    child: Text(
-                      label,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                    ),
-                  ),
-                  const SizedBox(width: 2),
-                  const Icon(Icons.keyboard_arrow_down_rounded, size: 16),
-                ],
+              label: Text(
+                visibleWikiCount > 0 ? '设定档案 ($visibleWikiCount)' : '设定档案',
               ),
-              onPressed: _controller.loading
-                  ? null
-                  : () => unawaited(_showProviderSwitcher()),
+              onPressed: () => unawaited(_openBookWiki()),
             ),
-          ),
+          ],
         ],
       ),
     );
@@ -379,6 +467,9 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
           onSaveAsNote: _controller.agentContext.bookId == null
               ? null
               : () => unawaited(_saveMessageAsNote(msg)),
+          onSaveToWiki: _controller.agentContext.bookId == null
+              ? null
+              : () => unawaited(_saveMessageToWiki(msg)),
           onRegenerate: _controller.canRegenerateMessage(msg)
               ? () => unawaited(_controller.regenerateMessage(msg))
               : null,
@@ -389,7 +480,10 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
 
   Widget _buildShortcuts() {
     final requestContext = _controller.agentContext;
-    if (requestContext.currentChapterContent?.trim().isNotEmpty != true) {
+    final hasChapter =
+        requestContext.currentChapterContent?.trim().isNotEmpty == true;
+    final hasBook = requestContext.bookId != null;
+    if (!hasChapter && !hasBook) {
       return const SizedBox.shrink();
     }
     final readOnly = requestContext.spoilerProtectionLevel ==
@@ -400,23 +494,46 @@ class _AiChatPanelState extends ConsumerState<AiChatPanel> {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: Row(
         children: [
-          _buildShortcutChip(
-            readOnly ? '总结已读部分' : '总结本章',
-            '请只根据随附的正文，总结其核心内容与主要情节。'
-            '不要转而回答历史对话中的问题，不要引入附件之外的情节。',
-          ),
-          const SizedBox(width: 8),
-          _buildShortcutChip(
-            readOnly ? '已读部分提纲' : '本章提纲',
-            '请只根据随附的正文，用层次化要点列出提纲。'
-            '忽略旧对话的未完成话题，不要分析其他内容。',
-          ),
-          const SizedBox(width: 8),
-          _buildShortcutChip(
-            readOnly ? '从已读处续写' : '续写本章',
-            '请只以随附的正文为上文，延续其故事发展、叙事视角和文风合理续写。'
-            '不要回答旧问题，也不要声称已知道原作后续。',
-          ),
+          if (hasBook) ...[
+            ActionChip(
+              key: const Key('ai-shortcut-recap'),
+              avatar: const Icon(Icons.history_edu_outlined, size: 16),
+              label: const Text('前情提要'),
+              onPressed: _controller.canStartSend
+                  ? () => unawaited(
+                        _send(
+                          BookWikiStore.buildSpoilerFreeRecapPrompt(
+                            spoilerLevel: _controller.spoilerProtectionLevel,
+                            currentChapterIndex:
+                                requestContext.currentChapterOrder,
+                            currentChapterTitle:
+                                requestContext.currentChapterTitle,
+                          ),
+                        ),
+                      )
+                  : null,
+            ),
+            if (hasChapter) const SizedBox(width: 8),
+          ],
+          if (hasChapter) ...[
+            _buildShortcutChip(
+              readOnly ? '总结已读部分' : '总结本章',
+              '请只根据随附的正文，总结其核心内容与主要情节。'
+              '不要转而回答历史对话中的问题，不要引入附件之外的情节。',
+            ),
+            const SizedBox(width: 8),
+            _buildShortcutChip(
+              readOnly ? '已读部分提纲' : '本章提纲',
+              '请只根据随附的正文，用层次化要点列出提纲。'
+              '忽略旧对话的未完成话题，不要分析其他内容。',
+            ),
+            const SizedBox(width: 8),
+            _buildShortcutChip(
+              readOnly ? '从已读处续写' : '续写本章',
+              '请只以随附的正文为上文，延续其故事发展、叙事视角和文风合理续写。'
+              '不要回答旧问题，也不要声称已知道原作后续。',
+            ),
+          ],
         ],
       ),
     );

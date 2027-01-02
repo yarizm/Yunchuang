@@ -22,6 +22,7 @@ class AiMessageBubble extends StatelessWidget {
   final ValueChanged<ChatMsg> onRetryMessage;
   final VoidCallback? onCopyMessage;
   final VoidCallback? onSaveAsNote;
+  final VoidCallback? onSaveToWiki;
   final VoidCallback? onRegenerate;
 
   const AiMessageBubble({
@@ -35,6 +36,7 @@ class AiMessageBubble extends StatelessWidget {
     required this.onRetryMessage,
     this.onCopyMessage,
     this.onSaveAsNote,
+    this.onSaveToWiki,
     this.onRegenerate,
   });
 
@@ -127,6 +129,7 @@ class AiMessageBubble extends StatelessWidget {
                 message.content.trim().isNotEmpty &&
                 (onCopyMessage != null ||
                     onSaveAsNote != null ||
+                    onSaveToWiki != null ||
                     onRegenerate != null)) ...[
               const SizedBox(height: 6),
               Wrap(
@@ -146,6 +149,13 @@ class AiMessageBubble extends StatelessWidget {
                       icon: Icons.note_add_outlined,
                       label: '存为笔记',
                       onPressed: onSaveAsNote,
+                    ),
+                  if (onSaveToWiki != null)
+                    _BubbleActionButton(
+                      key: const Key('ai-msg-save-wiki'),
+                      icon: Icons.auto_stories_outlined,
+                      label: '存入档案',
+                      onPressed: onSaveToWiki,
                     ),
                   if (onRegenerate != null)
                     _BubbleActionButton(
