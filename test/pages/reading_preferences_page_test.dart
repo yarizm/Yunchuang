@@ -37,4 +37,74 @@ void main() {
     expect(find.byTooltip('跟随系统'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('updates two-column, tap-zone, punctuation, volume-key, footer, and opens global cleanup sheet',
+      (tester) async {
+    tester.view.physicalSize = const Size(520, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    SharedPreferences.setMockInitialValues({});
+    final preferences = await SharedPreferences.getInstance();
+
+    final container = ProviderContainer(
+      overrides: [
+        sharedPreferencesProvider.overrideWithValue(preferences),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    await tester.pumpWidget(
+      UncontrolledProviderScope(
+        container: container,
+        child: const MaterialApp(home: ReadingPreferencesPage()),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final scrollable = find.byType(Scrollable).first;
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('reading-prefs-two-column-mode')),
+      300,
+      scrollable: scrollable,
+    );
+    await tester.tap(find.text('宽屏双栏'));
+    await tester.pumpAndSettle();
+    expect(container.read(preferencesProvider).twoColumnMode, 'auto');
+
+    await tester.tap(find.byKey(const Key('reading-prefs-chinese-punctuation')));
+    await tester.pumpAndSettle();
+    expect(
+      container.read(preferencesProvider).chinesePunctuationOptimization,
+      isFalse,
+    );
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('reading-prefs-tap-zone-mode')),
+      300,
+      scrollable: scrollable,
+    );
+    await tester.tap(find.text('单手'));
+    await tester.pumpAndSettle();
+    expect(container.read(preferencesProvider).tapZoneMode, 'oneHandNext');
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('reading-prefs-volume-key-turn-page')),
+      300,
+      scrollable: scrollable,
+    );
+    await tester.tap(find.byKey(const Key('reading-prefs-volume-key-turn-page')));
+    await tester.pumpAndSettle();
+    expect(container.read(preferencesProvider).volumeKeyTurnPage, isTrue);
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('reading-prefs-global-cleanup')),
+      300,
+      scrollable: scrollable,
+    );
+    await tester.tap(find.byKey(const Key('reading-prefs-global-cleanup')));
+    await tester.pumpAndSettle();
+    expect(find.text('文本净化与听书纠音'), findsOneWidget);
+  });
 }

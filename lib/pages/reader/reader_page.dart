@@ -46,6 +46,7 @@ import 'reader_toolbar.dart';
 import 'quick_settings_panel.dart';
 import 'format_reader.dart';
 import '../notes/note_editor.dart';
+import '../notes/note_writeback_dialog.dart';
 import '../settings/translation_settings_page.dart';
 import '../../widgets/tts_mini_player.dart';
 import '../../widgets/translation_sheet.dart';
@@ -130,6 +131,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
   int _currentPagedPage = 0;
   int _totalPagedPages = 0;
   int _pagedChapterIndex = -1;
+  bool _syncingRemoteBook = false;
 
   ({
     int chapterIndex,
@@ -213,6 +215,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
       onConfirmResumeCheckpoint: _confirmResumeTtsCheckpoint,
       onShowTtsPanel: _showTtsPanel,
     )..attach();
+    _syncTtsPronunciationRules(
+      ref.read(effectiveTtsPronunciationRulesProvider(widget.bookId)),
+    );
     WidgetsBinding.instance.addObserver(this);
     _volumeKeySub = VolumeKeyService.instance.events.listen(_handleVolumeKey);
     _controller.startReadingTimer();
@@ -1504,6 +1509,110 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     _goToChapter(index, position: targetPosition);
   }
 
+  bool _hasBoundBookSource() {
+    try {
+      return ref
+              .read(bookSourceStoreProvider)
+              .findConfigForBookId(widget.bookId) !=
+          null;
+    } on UnimplementedError {
+      return false;
+    }
+  }
+
+  Future<List<Chapter>?> _syncCurrentBookFromSource() async {
+    if (_syncingRemoteBook || !mounted) return null;
+    final previousCount = _chapters.length;
+    final currentIndex = _controller.currentChapterIndex;
+    final currentPosition = _controller.scrollPosition;
+    setState(() => _syncingRemoteBook = true);
+    try {
+      await _saveProgress();
+      final outcome = await ref
+          .read(bookSourceSyncServiceProvider)
+          .syncLocalBookById(widget.bookId, clearBadgeOnSync: true);
+      if (!mounted) return null;
+      if (outcome == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('本书未绑定可用的在线书源')),
+        );
+        return null;
+      }
+      if (!outcome.updated) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('已是最新章节，暂无更新')),
+        );
+        return _chapters;
+      }
+
+      final readerData = await ref
+          .read(readerDataLoaderProvider)
+          .loadBook(widget.bookId);
+      if (!mounted || readerData == null) return null;
+
+      final nextIndex = readerData.chapters.isEmpty
+          ? 0
+          : currentIndex.clamp(0, readerData.chapters.length - 1).toInt();
+      setState(() {
+        _chapterStore.initialize(readerData);
+        _cleanedChapterCache = null;
+        _pagedChapterIndex = -1;
+      });
+      _controller.chapterCount = _chapters.length;
+      _goToChapter(nextIndex, position: currentPosition);
+      if (!mounted) return null;
+      ref.invalidate(booksProvider);
+      ref.invalidate(shelfBooksProvider);
+      ref.invalidate(allReadingProgressProvider);
+
+      final hasNewNext =
+          currentIndex == previousCount - 1 && _chapters.length > previousCount;
+      final summary = '已更新'
+          '${outcome.addedChapters > 0 ? '，新增 ${outcome.addedChapters} 章' : ''}'
+          '${outcome.modifiedChapters > 0 ? '，修订 ${outcome.modifiedChapters} 章' : ''}';
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          SnackBar(
+            content: Text(summary),
+            action: hasNewNext
+                ? SnackBarAction(
+                    label: '读下一章',
+                    onPressed: _goToNext,
+                  )
+                : null,
+          ),
+        );
+      return _chapters;
+    } catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('检查新章失败：$error')),
+        );
+      }
+      return null;
+    } finally {
+      if (mounted) {
+        setState(() => _syncingRemoteBook = false);
+      }
+    }
+  }
+
+  void _promptSyncAtLastChapter() {
+    if (!mounted || _syncingRemoteBook) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('已读到当前最后一章'),
+          action: SnackBarAction(
+            label: '检查新章',
+            onPressed: () => unawaited(_syncCurrentBookFromSource()),
+          ),
+        ),
+      );
+  }
+
   void _showToc() {
     final noteDao = ref.read(noteDaoProvider);
     final noteService = ref.read(noteServiceProvider);
@@ -1555,7 +1664,20 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         if (!mounted) return;
         _invalidateNoteProviders();
       },
+      onSyncRemoteBook:
+          _hasBoundBookSource() ? _syncCurrentBookFromSource : null,
+      onSyncNotesToSource: _book == null
+          ? null
+          : () => unawaited(_syncBookNotesToSource()),
     );
+  }
+
+  Future<void> _syncBookNotesToSource() async {
+    final book = _book;
+    if (book == null || !mounted) return;
+    final notes = await ref.read(noteDaoProvider).getNotesForBook(book.id);
+    if (!mounted) return;
+    await showNoteWritebackDialog(context, ref, book: book, notes: notes);
   }
 
   Future<void> _showInBookSearch() async {
@@ -1815,8 +1937,24 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
     );
   }
 
+  void _syncTtsPronunciationRules(List<TextCleanupRule> rules) {
+    final tts = ref.read(ttsServiceProvider);
+    if (rules.isEmpty) {
+      tts.setSpeechPreprocessor(null);
+      return;
+    }
+    final snapshot = List<TextCleanupRule>.unmodifiable(rules);
+    tts.setSpeechPreprocessor(
+      (text) => TextCleanupService.applyForTts(text, snapshot),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen<List<TextCleanupRule>>(
+      effectiveTtsPronunciationRulesProvider(widget.bookId),
+      (_, rules) => _syncTtsPronunciationRules(rules),
+    );
     ref.listen(
       preferencesProvider.select((p) => p.readerLandscape),
       (_, __) => _applyReaderOrientation(ref.read(preferencesProvider)),
@@ -1960,6 +2098,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
           lineFocusLineHeight: preferences.fontSize * preferences.lineHeight,
           lineFocusDimAmount: preferences.lineFocusDimAmount,
           tapToTurnPage: preferences.tapToTurnPage,
+          tapZoneMode: preferences.tapZoneMode,
           footerShowTime: preferences.footerShowTime,
           footerShowBattery: preferences.footerShowBattery,
           footerShowRemaining: preferences.footerShowRemaining,
@@ -2009,6 +2148,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                   overlayPreferences.tapToTurnPage
               ? () => _handleTapTurnPage(1)
               : null,
+          tapZoneMode: overlayPreferences.tapZoneMode,
           onBrightnessChanged: (value) {
             ref
                 .read(preferencesProvider.notifier)
@@ -2243,6 +2383,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
         topContentPadding: readingPreferences.topContentPadding,
         chinesePunctuationOptimization:
             readingPreferences.chinesePunctuationOptimization,
+        twoColumnMode: readingPreferences.twoColumnMode,
         pageTurnEffect: readingPreferences.pageTurnEffect,
         initialPosition: _controller.scrollPosition,
         onPositionChanged: _onPagePositionChanged,
@@ -2281,8 +2422,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
             });
           }
         },
-        onAdvanceBeyondLast:
-            chapterIndex < _chapters.length - 1 ? _goToNext : null,
+        onAdvanceBeyondLast: chapterIndex < _chapters.length - 1
+            ? _goToNext
+            : (_hasBoundBookSource() ? _promptSyncAtLastChapter : null),
         onRetreatBeforeFirst: chapterIndex > 0 ? _goToPreviousAtEnd : null,
         onAiAction: (text) => _showAiPanel(null, text),
         onTranslateAction: translationEnabled ? _handleTranslation : null,
@@ -2389,12 +2531,16 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
   Widget _buildNextChapterButton(int chapterIndex) {
     if ((_book?.format ?? '') == 'pdf' ||
-        _controller.readingMode == ReadingMode.page ||
-        chapterIndex >= _chapters.length - 1) {
+        _controller.readingMode == ReadingMode.page) {
+      return const SizedBox.shrink();
+    }
+    final isLastChapter = chapterIndex >= _chapters.length - 1;
+    final showRemoteSync = isLastChapter && _hasBoundBookSource();
+    if (isLastChapter && !showRemoteSync) {
       return const SizedBox.shrink();
     }
 
-    final nextChapter = _chapters[chapterIndex + 1];
+    final nextChapter = isLastChapter ? null : _chapters[chapterIndex + 1];
     return AnimatedBuilder(
       animation: _controller,
       builder: (context, _) {
@@ -2421,7 +2567,13 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                         borderRadius: BorderRadius.circular(20),
                         child: InkWell(
                           borderRadius: BorderRadius.circular(20),
-                          onTap: _goToNext,
+                          onTap: showRemoteSync
+                              ? (_syncingRemoteBook
+                                  ? null
+                                  : () => unawaited(
+                                        _syncCurrentBookFromSource(),
+                                      ))
+                              : _goToNext,
                           child: Padding(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 16,
@@ -2430,11 +2582,21 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                             child: Row(
                               mainAxisSize: MainAxisSize.min,
                               children: [
-                                Icon(
-                                  Icons.arrow_forward_rounded,
-                                  size: 18,
-                                  color: theme.colorScheme.primary,
-                                ),
+                                if (showRemoteSync && _syncingRemoteBook)
+                                  const SizedBox.square(
+                                    dimension: 18,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                    ),
+                                  )
+                                else
+                                  Icon(
+                                    showRemoteSync
+                                        ? Icons.cloud_sync_outlined
+                                        : Icons.arrow_forward_rounded,
+                                    size: 18,
+                                    color: theme.colorScheme.primary,
+                                  ),
                                 const SizedBox(width: 10),
                                 ConstrainedBox(
                                   constraints:
@@ -2445,7 +2607,9 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                                         CrossAxisAlignment.start,
                                     children: [
                                       Text(
-                                        '继续阅读下一章',
+                                        showRemoteSync
+                                            ? '已读完当前最新章'
+                                            : '继续阅读下一章',
                                         style: theme.textTheme.labelMedium
                                             ?.copyWith(
                                           color: theme
@@ -2454,7 +2618,11 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
                                       ),
                                       const SizedBox(height: 2),
                                       Text(
-                                        nextChapter.title,
+                                        showRemoteSync
+                                            ? (_syncingRemoteBook
+                                                ? '正在检查新章…'
+                                                : '点击检查在线新章')
+                                            : nextChapter!.title,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: theme.textTheme.titleSmall
@@ -2483,7 +2651,7 @@ class _ReaderPageState extends ConsumerState<ReaderPage>
 
   void _showQuickSettings() {
     final activeCleanupCount =
-        ref.read(effectiveTextCleanupRulesProvider(widget.bookId)).length;
+        ref.read(effectiveAllCleanupRulesProvider(widget.bookId)).length;
     unawaited(
       showQuickSettingsPanel(
         context,

@@ -14,7 +14,9 @@ import '../search/search_page.dart';
 import '../../theme/glass_page_route.dart';
 import 'note_card.dart';
 import 'note_editor.dart';
+import 'note_writeback_dialog.dart';
 import '../../widgets/glass_container.dart';
+import '../../widgets/quote_card_sheet.dart';
 
 class NotesPage extends ConsumerStatefulWidget {
   const NotesPage({super.key});
@@ -352,16 +354,47 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                       highlightColor: Colors.transparent,
                     ),
                     child: ExpansionTile(
-                      title: Text(
-                        bookTitle,
-                        style:
-                            Theme.of(context).textTheme.titleMedium?.copyWith(
-                                  fontWeight: FontWeight.w600,
+                      title: Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              bookTitle,
+                              style: Theme.of(context)
+                                  .textTheme
+                                  .titleMedium
+                                  ?.copyWith(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                            ),
+                          ),
+                          if (_booksById[bookId] != null)
+                            IconButton(
+                              key: ValueKey('sync-book-notes-$bookId'),
+                              tooltip: '同步本书笔记到书源',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(
+                                Icons.cloud_upload_outlined,
+                                size: 20,
+                              ),
+                              onPressed: () => unawaited(
+                                showNoteWritebackDialog(
+                                  context,
+                                  ref,
+                                  book: _booksById[bookId]!,
+                                  notes: bookNotes,
                                 ),
+                              ),
+                            ),
+                        ],
                       ),
                       subtitle: Text('${bookNotes.length} 条笔记'),
                       initiallyExpanded: bookIds.length <= 3,
                       children: bookNotes.map((note) {
+                        final book = _booksById[bookId];
+                        final quoteText = (note.selectedText ?? '').trim();
+                        final commentaryText = (note.content ?? '').trim();
+                        final canMakeQuoteCard =
+                            quoteText.isNotEmpty || commentaryText.isNotEmpty;
                         return NoteCard(
                           note: note,
                           tags: _tagsByNoteId[note.id] ?? [],
@@ -372,6 +405,20 @@ class _NotesPageState extends ConsumerState<NotesPage> {
                               ),
                             );
                           },
+                          onShareQuoteCard: canMakeQuoteCard
+                              ? () => showQuoteCardSheet(
+                                    context,
+                                    quote: quoteText.isNotEmpty
+                                        ? quoteText
+                                        : commentaryText,
+                                    commentary: quoteText.isNotEmpty &&
+                                            commentaryText.isNotEmpty
+                                        ? commentaryText
+                                        : null,
+                                    bookTitle: bookTitle,
+                                    author: book?.author,
+                                  )
+                              : null,
                           onDelete: () => _confirmDeleteNote(note),
                         );
                       }).toList(),

@@ -184,6 +184,40 @@ class BookSourceStore {
     return map;
   }
 
+  /// 查找本地 [bookId] 对应的在线书源同步记录。
+  BookSourceBookState? findStateForBookId(int bookId) {
+    if (bookId <= 0) return null;
+    final states = loadAllBookStates();
+    for (final state in states.values) {
+      if (state.bookId == bookId) return state;
+    }
+    return null;
+  }
+
+  /// 查找本地 [bookId] 所属的在线书源配置（仅当配置仍存在且完整时返回）。
+  BookSourceConfig? findConfigForBookId(int bookId) {
+    final state = findStateForBookId(bookId);
+    if (state == null) return null;
+    for (final config in loadConfigs()) {
+      if (config.id == state.sourceId && config.isComplete) {
+        return config;
+      }
+    }
+    return null;
+  }
+
+  /// 返回当前所有已绑定在线书源的本地 bookId 集合。
+  Set<int> boundBookIds() {
+    final validSourceIds = {
+      for (final c in loadConfigs())
+        if (c.isComplete) c.id,
+    };
+    return {
+      for (final s in loadAllBookStates().values)
+        if (s.bookId > 0 && validSourceIds.contains(s.sourceId)) s.bookId,
+    };
+  }
+
   /// 读取各书未查看的新增章节数角标（`bookId -> +N`）。
   Map<int, int> loadUnreadBadges() {
     final raw = _preferences.getString(unreadBadgesKey);
@@ -486,6 +520,52 @@ class BookSourceSyncService {
         forceReimportIfDeleted: forceReimportIfDeleted,
       ),
     );
+  }
+
+  /// 按本地 [bookId] 主动同步单本已绑定在线书源的书籍（供书架菜单与阅读器末章追更使用）。
+  ///
+  /// 若该书未绑定任何可用书源，返回 `null`；若远端已找不到该书，抛出 [BookSourceException]。
+  Future<BookSourceSyncBookOutcome?> syncLocalBookById(
+    int bookId, {
+    bool clearBadgeOnSync = false,
+  }) {
+    return _runSerialized(() async {
+      final state = _store.findStateForBookId(bookId);
+      final config = _store.findConfigForBookId(bookId);
+      if (state == null || config == null) return null;
+
+      final remoteBooks = await _adapterFor(config.type).listBooks(config);
+      RemoteBookItem? matched;
+      for (final item in remoteBooks) {
+        if (item.sourceKey == state.sourceKey) {
+          matched = item;
+          break;
+        }
+      }
+      if (matched == null) {
+        for (final item in remoteBooks) {
+          if (item.title.trim() == state.title.trim()) {
+            matched = item;
+            break;
+          }
+        }
+      }
+      if (matched == null) {
+        throw BookSourceException(
+          '在书源「${config.displayName}」中未找到《${state.title}》',
+        );
+      }
+      final outcome = await _syncSingleBookInternal(
+        config,
+        matched,
+        forceReimportIfDeleted: false,
+      );
+      if (clearBadgeOnSync) {
+        await _store.clearUnreadBadge(bookId);
+        _onBadgesChanged?.call();
+      }
+      return outcome;
+    });
   }
 
   Future<BookSourceSyncResult> syncSource(

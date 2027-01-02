@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../database/app_database.dart';
 import '../../models/book_reading_status.dart';
 import '../../models/book_shelf_options.dart';
+import '../../models/book_source.dart';
 import '../../providers/book_import_progress.dart';
 import '../../providers/book_provider.dart';
 import '../../providers/book_source_provider.dart';
@@ -89,134 +90,95 @@ class HomePage extends ConsumerWidget {
                   statusFilter == null &&
                   selectedCollectionId == null &&
                   selectedSeries == null) {
-                return CustomScrollView(
-                  slivers: [
-                    _buildHeader(context, theme),
-                    _buildImportProgress(importProgress),
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: Center(
-                        child: Padding(
-                          padding: const EdgeInsets.all(32.0),
-                          child: GlassContainer.stable(
-                            padding: const EdgeInsets.symmetric(
-                                vertical: 40, horizontal: 20),
-                            child: EmptyState(
-                              icon: Icons.menu_book,
-                              title: '还没有书',
-                              subtitle: '点击右下角 + 导入你的第一本书',
-                              action: FilledButton.icon(
-                                onPressed: () =>
-                                    importFlow.showOptions(context, ref),
-                                icon: const Icon(Icons.add),
-                                label: const Text('导入书籍'),
+                return RefreshIndicator(
+                  onRefresh: () => _refreshOnlineSources(context, ref),
+                  child: CustomScrollView(
+                    physics: const AlwaysScrollableScrollPhysics(),
+                    slivers: [
+                      _buildHeader(context, theme),
+                      _buildImportProgress(importProgress),
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: Center(
+                          child: Padding(
+                            padding: const EdgeInsets.all(32.0),
+                            child: GlassContainer.stable(
+                              padding: const EdgeInsets.symmetric(
+                                  vertical: 40, horizontal: 20),
+                              child: EmptyState(
+                                icon: Icons.menu_book,
+                                title: '还没有书',
+                                subtitle: '点击右下角 + 导入你的第一本书',
+                                action: FilledButton.icon(
+                                  onPressed: () =>
+                                      importFlow.showOptions(context, ref),
+                                  icon: const Icon(Icons.add),
+                                  label: const Text('导入书籍'),
+                                ),
                               ),
                             ),
                           ),
                         ),
                       ),
-                    ),
-                  ],
+                    ],
+                  ),
                 );
               }
               final visibleBooks = books;
-              return CustomScrollView(
-                slivers: [
-                  _buildHeader(context, theme),
-                  _buildImportProgress(importProgress),
-                  _buildCollectionFilters(
-                    ref,
-                    collectionsAsync,
-                    selectedCollectionId,
-                  ),
-                  _buildStatusFilters(ref, statusFilter),
-                  _buildShelfToolbar(
-                    ref,
-                    shelfPreferences,
-                    seriesAsync,
-                    selectedSeries,
-                  ),
-                  if (visibleBooks.isEmpty)
-                    SliverFillRemaining(
-                      hasScrollBody: false,
-                      child: EmptyState(
-                        icon: selectedCollectionId == null &&
-                                selectedSeries == null
-                            ? shelfStatusIcon(statusFilter)
-                            : Icons.filter_alt_outlined,
-                        title: selectedCollectionId == null &&
-                                selectedSeries == null
-                            ? '没有${statusFilter?.label ?? ''}书籍'
-                            : '当前筛选中没有${statusFilter?.label ?? ''}书籍',
-                        subtitle: '可以切换筛选条件，或长按书籍修改书架和阅读状态',
-                      ),
-                    )
-                  else if (shelfPreferences.viewMode == BookShelfViewMode.grid)
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 100),
-                      sliver: SliverGrid(
-                        gridDelegate:
-                            const SliverGridDelegateWithMaxCrossAxisExtent(
-                          maxCrossAxisExtent: 180,
-                          childAspectRatio: 0.62,
-                          crossAxisSpacing: 16,
-                          mainAxisSpacing: 20,
+              return RefreshIndicator(
+                onRefresh: () => _refreshOnlineSources(context, ref),
+                child: CustomScrollView(
+                  physics: const AlwaysScrollableScrollPhysics(),
+                  slivers: [
+                    _buildHeader(context, theme),
+                    _buildImportProgress(importProgress),
+                    _buildCollectionFilters(
+                      ref,
+                      collectionsAsync,
+                      selectedCollectionId,
+                    ),
+                    _buildStatusFilters(ref, statusFilter),
+                    _buildShelfToolbar(
+                      ref,
+                      shelfPreferences,
+                      seriesAsync,
+                      selectedSeries,
+                    ),
+                    if (visibleBooks.isEmpty)
+                      SliverFillRemaining(
+                        hasScrollBody: false,
+                        child: EmptyState(
+                          icon: selectedCollectionId == null &&
+                                  selectedSeries == null
+                              ? shelfStatusIcon(statusFilter)
+                              : Icons.filter_alt_outlined,
+                          title: selectedCollectionId == null &&
+                                  selectedSeries == null
+                              ? '没有${statusFilter?.label ?? ''}书籍'
+                              : '当前筛选中没有${statusFilter?.label ?? ''}书籍',
+                          subtitle: '可以切换筛选条件，或长按书籍修改书架和阅读状态',
                         ),
-                        delegate: SliverChildBuilderDelegate(
-                          (context, index) {
-                            final book = visibleBooks[index];
-                            final progress = progressMap[book.id];
-                            // Builder 拿到的是这张卡片自己的位置，打开书时
-                            // 从这里展开。
-                            return Builder(
-                              builder: (cardContext) => BookCard(
-                                book: book,
-                                progress: progress,
-                                status: shelfStatusFor(book, progress),
-                                newChaptersCount:
-                                    newChapterBadges[book.id] ?? 0,
-                                selected: selectedBookIds.contains(book.id),
-                                onTap: selectedBookIds.isEmpty
-                                    ? () => _openBook(
-                                          context,
-                                          book,
-                                          from: _globalRectOf(cardContext),
-                                        )
-                                    : () => toggleBookSelection(ref, book.id),
-                                onLongPress: () =>
-                                    toggleBookSelection(ref, book.id),
-                                onMore: selectedBookIds.isEmpty
-                                    ? () => _showBookOptions(
-                                          context,
-                                          ref,
-                                          book,
-                                          progress,
-                                        )
-                                    : null,
-                              ),
-                            );
-                          },
-                          addAutomaticKeepAlives: false,
-                          addRepaintBoundaries: true,
-                          childCount: visibleBooks.length,
-                        ),
-                      ),
-                    )
-                  else
-                    SliverPadding(
-                      padding: const EdgeInsets.fromLTRB(20, 16, 20, 100),
-                      sliver: SliverList(
-                        delegate: SliverChildBuilderDelegate(
-                          (context, index) {
-                            final book = visibleBooks[index];
-                            final progress = progressMap[book.id];
-                            return Padding(
-                              padding: EdgeInsets.only(
-                                bottom:
-                                    index == visibleBooks.length - 1 ? 0 : 12,
-                              ),
-                              child: Builder(
-                                builder: (tileContext) => BookListTile(
+                      )
+                    else if (shelfPreferences.viewMode ==
+                        BookShelfViewMode.grid)
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 100),
+                        sliver: SliverGrid(
+                          gridDelegate:
+                              const SliverGridDelegateWithMaxCrossAxisExtent(
+                            maxCrossAxisExtent: 180,
+                            childAspectRatio: 0.62,
+                            crossAxisSpacing: 16,
+                            mainAxisSpacing: 20,
+                          ),
+                          delegate: SliverChildBuilderDelegate(
+                            (context, index) {
+                              final book = visibleBooks[index];
+                              final progress = progressMap[book.id];
+                              // Builder 拿到的是这张卡片自己的位置，打开书时
+                              // 从这里展开。
+                              return Builder(
+                                builder: (cardContext) => BookCard(
                                   book: book,
                                   progress: progress,
                                   status: shelfStatusFor(book, progress),
@@ -227,7 +189,7 @@ class HomePage extends ConsumerWidget {
                                       ? () => _openBook(
                                             context,
                                             book,
-                                            from: _globalRectOf(tileContext),
+                                            from: _globalRectOf(cardContext),
                                           )
                                       : () => toggleBookSelection(ref, book.id),
                                   onLongPress: () =>
@@ -241,16 +203,66 @@ class HomePage extends ConsumerWidget {
                                           )
                                       : null,
                                 ),
-                              ),
-                            );
-                          },
-                          addAutomaticKeepAlives: false,
-                          addRepaintBoundaries: true,
-                          childCount: visibleBooks.length,
+                              );
+                            },
+                            addAutomaticKeepAlives: false,
+                            addRepaintBoundaries: true,
+                            childCount: visibleBooks.length,
+                          ),
+                        ),
+                      )
+                    else
+                      SliverPadding(
+                        padding: const EdgeInsets.fromLTRB(20, 16, 20, 100),
+                        sliver: SliverList(
+                          delegate: SliverChildBuilderDelegate(
+                            (context, index) {
+                              final book = visibleBooks[index];
+                              final progress = progressMap[book.id];
+                              return Padding(
+                                padding: EdgeInsets.only(
+                                  bottom: index == visibleBooks.length - 1
+                                      ? 0
+                                      : 12,
+                                ),
+                                child: Builder(
+                                  builder: (tileContext) => BookListTile(
+                                    book: book,
+                                    progress: progress,
+                                    status: shelfStatusFor(book, progress),
+                                    newChaptersCount:
+                                        newChapterBadges[book.id] ?? 0,
+                                    selected: selectedBookIds.contains(book.id),
+                                    onTap: selectedBookIds.isEmpty
+                                        ? () => _openBook(
+                                              context,
+                                              book,
+                                              from: _globalRectOf(tileContext),
+                                            )
+                                        : () =>
+                                            toggleBookSelection(ref, book.id),
+                                    onLongPress: () =>
+                                        toggleBookSelection(ref, book.id),
+                                    onMore: selectedBookIds.isEmpty
+                                        ? () => _showBookOptions(
+                                              context,
+                                              ref,
+                                              book,
+                                              progress,
+                                            )
+                                        : null,
+                                  ),
+                                ),
+                              );
+                            },
+                            addAutomaticKeepAlives: false,
+                            addRepaintBoundaries: true,
+                            childCount: visibleBooks.length,
+                          ),
                         ),
                       ),
-                    ),
-                ],
+                  ],
+                ),
               );
             },
           ),
@@ -656,6 +668,86 @@ class HomePage extends ConsumerWidget {
     return box.localToGlobal(Offset.zero) & box.size;
   }
 
+  Future<void> _refreshOnlineSources(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final store = ref.read(bookSourceStoreProvider);
+      final enabledSources = store
+          .loadConfigs()
+          .where((c) => c.enabled && c.isComplete)
+          .toList(growable: false);
+      if (enabledSources.isEmpty) {
+        ref.invalidate(shelfBooksProvider);
+        ref.invalidate(allReadingProgressProvider);
+        messenger.showSnackBar(
+          const SnackBar(content: Text('已刷新书架（暂未配置在线书源）')),
+        );
+        return;
+      }
+      final result = await ref
+          .read(bookSourceSyncServiceProvider)
+          .syncAllEnabledSources();
+      ref.invalidate(booksProvider);
+      ref.invalidate(shelfBooksProvider);
+      ref.invalidate(allReadingProgressProvider);
+      ref.invalidate(bookSeriesProvider);
+      messenger.showSnackBar(SnackBar(content: Text(result.summary)));
+    } on UnimplementedError {
+      ref.invalidate(shelfBooksProvider);
+    } catch (error) {
+      messenger.showSnackBar(SnackBar(content: Text('检查在线更新失败：$error')));
+    }
+  }
+
+  Future<void> _syncSingleBook(
+    BuildContext context,
+    WidgetRef ref,
+    Book book,
+  ) async {
+    final messenger = ScaffoldMessenger.of(context);
+    messenger.showSnackBar(
+      SnackBar(content: Text('正在检查《${book.title}》更新…')),
+    );
+    try {
+      final outcome = await ref
+          .read(bookSourceSyncServiceProvider)
+          .syncLocalBookById(book.id);
+      if (outcome == null) {
+        messenger
+          ..hideCurrentSnackBar()
+          ..showSnackBar(const SnackBar(content: Text('该书未绑定可用的在线书源')));
+        return;
+      }
+      ref.invalidate(booksProvider);
+      ref.invalidate(shelfBooksProvider);
+      ref.invalidate(allReadingProgressProvider);
+      ref.invalidate(bookSeriesProvider);
+      final message = outcome.updated
+          ? '《${book.title}》已更新'
+              '${outcome.addedChapters > 0 ? '，新增 ${outcome.addedChapters} 章' : ''}'
+              '${outcome.modifiedChapters > 0 ? '，修订 ${outcome.modifiedChapters} 章' : ''}'
+          : '《${book.title}》已是最新章节';
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text(message)));
+    } catch (error) {
+      messenger
+        ..hideCurrentSnackBar()
+        ..showSnackBar(SnackBar(content: Text('更新失败：$error')));
+    }
+  }
+
+  BookSourceConfig? _boundSourceFor(WidgetRef ref, int bookId) {
+    try {
+      return ref.read(bookSourceStoreProvider).findConfigForBookId(bookId);
+    } on UnimplementedError {
+      return null;
+    }
+  }
+
   void _showEditBookDialog(BuildContext context, WidgetRef ref, Book book) {
     showDialog(
       context: context,
@@ -670,6 +762,7 @@ class HomePage extends ConsumerWidget {
     ReadingProgressData? progress,
   ) {
     final status = shelfStatusFor(book, progress);
+    final boundSource = _boundSourceFor(ref, book.id);
     showModalBottomSheet(
       context: context,
       backgroundColor: Colors.transparent,
@@ -683,6 +776,17 @@ class HomePage extends ConsumerWidget {
             children: [
               Text('书籍选项', style: Theme.of(context).textTheme.titleLarge),
               const SizedBox(height: 16),
+              if (boundSource != null)
+                ListTile(
+                  key: const Key('book-option-sync-remote'),
+                  leading: const Icon(Icons.cloud_sync_outlined),
+                  title: const Text('检查在线更新'),
+                  subtitle: Text('来源：${boundSource.displayName}'),
+                  onTap: () {
+                    Navigator.pop(ctx);
+                    unawaited(_syncSingleBook(context, ref, book));
+                  },
+                ),
               ListTile(
                 leading: const Icon(Icons.drive_file_move_outline),
                 title: const Text('加入书架'),

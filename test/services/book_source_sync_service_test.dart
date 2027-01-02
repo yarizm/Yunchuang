@@ -10,10 +10,12 @@ import 'package:yunchuang/database/daos/book_dao.dart';
 import 'package:yunchuang/database/daos/note_dao.dart';
 import 'package:yunchuang/database/daos/progress_dao.dart';
 import 'package:yunchuang/models/book_source.dart';
+import 'package:yunchuang/parsers/txt_parser.dart';
 import 'package:yunchuang/services/backup_service.dart';
 import 'package:yunchuang/services/book_service.dart';
 import 'package:yunchuang/services/book_source_adapters.dart';
 import 'package:yunchuang/services/book_source_sync_service.dart';
+import 'package:yunchuang/services/note_service.dart';
 import 'package:yunchuang/services/reading_state_sync_service.dart';
 import 'package:yunchuang/services/silverbullet_sync_service.dart';
 import 'package:yunchuang/services/webdav_service.dart';
@@ -424,5 +426,135 @@ void main() {
     );
     expect(restoredPrefs.getString('bookSourceConfigs'), isNull);
     expect(restoredPrefs.getString('theme'), 'dark');
+  });
+
+  test('syncLocalBookById 支持按本地 bookId 单书追更并可选清除未读角标', () async {
+    final store = BookSourceStore(prefs);
+    final adapter = _FakeAdapter(BookSourceType.github);
+    const config = BookSourceConfig(
+      id: 'gh-1',
+      type: BookSourceType.github,
+      name: '连载仓库',
+      url: 'owner/repo',
+    );
+    await store.saveConfigs([config]);
+
+    const sourceKey = 'github:owner/repo::测试连载';
+    adapter.books = [
+      const RemoteBookItem(
+        sourceId: 'gh-1',
+        sourceType: BookSourceType.github,
+        sourceKey: sourceKey,
+        title: '测试连载',
+        kind: RemoteBookKind.structuredChapters,
+        chapters: [
+          RemoteChapterRef(
+            path: 'ch1.md',
+            fallbackTitle: '第一章',
+            versionToken: 'v1',
+          ),
+        ],
+      ),
+    ];
+    adapter.chapterBodies['ch1.md'] = '# 第一章\n\n开篇内容。';
+
+    final service = BookSourceSyncService(
+      adapters: {BookSourceType.github: adapter},
+      bookDao: bookDao,
+      bookService: bookService,
+      store: store,
+    );
+    final first = await service.syncSource(config);
+    expect(first.importedBooks, 1);
+    final bookId = first.outcomes.single.bookId;
+
+    // 远端新增第二章
+    adapter.books = [
+      const RemoteBookItem(
+        sourceId: 'gh-1',
+        sourceType: BookSourceType.github,
+        sourceKey: sourceKey,
+        title: '测试连载',
+        kind: RemoteBookKind.structuredChapters,
+        chapters: [
+          RemoteChapterRef(
+            path: 'ch1.md',
+            fallbackTitle: '第一章',
+            versionToken: 'v1',
+          ),
+          RemoteChapterRef(
+            path: 'ch2.md',
+            fallbackTitle: '第二章',
+            versionToken: 'v1',
+          ),
+        ],
+      ),
+    ];
+    adapter.chapterBodies['ch2.md'] = '# 第二章\n\n最新连载章节。';
+
+    expect(store.findConfigForBookId(bookId)?.id, 'gh-1');
+    final outcome = await service.syncLocalBookById(
+      bookId,
+      clearBadgeOnSync: true,
+    );
+    expect(outcome, isNotNull);
+    expect(outcome!.updated, isTrue);
+    expect(outcome.addedChapters, 1);
+    expect(store.loadUnreadBadges()[bookId], isNull);
+
+    final chapters = await bookDao.getChapterSummariesForBook(bookId);
+    expect(chapters.length, 2);
+  });
+
+  test('NoteService 删除与重建连载书笔记时优先使用 logicalSyncKey 记清墓碑', () async {
+    final book = await bookService.upsertStructuredTextBook(
+      title: '连载书',
+      chapters: [
+        ParsedChapter(title: '第一章', content: '一段用于划线的正文内容。', sortOrder: 0),
+      ],
+    );
+    final chapters = await bookDao.getChapterSummariesForBook(book.id);
+    final tombstoneStore = ReadingStateTombstoneStore(prefs);
+    const logicalKey = 'src:deadbeef0123456789abcdef01234567';
+    var clock = DateTime.utc(2026, 12, 31, 10, 0, 0);
+
+    final noteService = NoteService(
+      NoteDao(db),
+      db,
+      tombstoneStore: tombstoneStore,
+      logicalSyncKeyProvider: () => {book.id: logicalKey},
+      now: () => clock,
+    );
+
+    final noteId = await noteService.createNote(
+      bookId: book.id,
+      chapterId: chapters.single.id,
+      type: 'highlight',
+      selectedText: '一段用于划线的正文',
+      positionStart: 0,
+      positionEnd: 9,
+      color: 'yellow',
+    );
+
+    clock = clock.add(const Duration(seconds: 5));
+    await noteService.deleteNote(noteId);
+    final tombstonesAfterDelete =
+        tombstoneStore.tombstonesForBook(logicalKey, now: clock);
+    expect(tombstonesAfterDelete, isNotEmpty);
+
+    // 同一位置重建划线时应清除 logicalKey 下的墓碑
+    clock = clock.add(const Duration(seconds: 5));
+    await noteService.createNote(
+      bookId: book.id,
+      chapterId: chapters.single.id,
+      type: 'highlight',
+      selectedText: '一段用于划线的正文',
+      positionStart: 0,
+      positionEnd: 9,
+      color: 'yellow',
+    );
+    final tombstonesAfterRecreate =
+        tombstoneStore.tombstonesForBook(logicalKey, now: clock);
+    expect(tombstonesAfterRecreate, isEmpty);
   });
 }

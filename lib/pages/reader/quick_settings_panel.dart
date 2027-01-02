@@ -138,6 +138,8 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
   late int _paragraphIndent;
   late String _pageTurnEffect;
   late bool _tapToTurnPage;
+  late String _twoColumnMode;
+  late String _tapZoneMode;
   late bool _chinesePunctuationOptimization;
   late bool _volumeKeyTurnPage;
   late double _autoScrollSpeed;
@@ -177,6 +179,8 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
     _paragraphIndent = widget.prefs.paragraphIndent;
     _pageTurnEffect = widget.prefs.pageTurnEffect;
     _tapToTurnPage = widget.globalPreferences.tapToTurnPage;
+    _twoColumnMode = widget.globalPreferences.twoColumnMode;
+    _tapZoneMode = widget.globalPreferences.tapZoneMode;
     _chinesePunctuationOptimization =
         widget.globalPreferences.chinesePunctuationOptimization;
     _volumeKeyTurnPage = widget.globalPreferences.volumeKeyTurnPage;
@@ -674,6 +678,47 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
                           ),
                         ],
                       ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          Text('双栏分页', style: theme.textTheme.titleSmall),
+                          const SizedBox(width: 12),
+                          Flexible(
+                            child: Align(
+                              alignment: Alignment.centerRight,
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: SegmentedButton<String>(
+                                  key: const Key(
+                                    'quick-settings-two-column-mode',
+                                  ),
+                                  showSelectedIcon: false,
+                                  segments: const [
+                                    ButtonSegment(
+                                      value: 'off',
+                                      label: Text('单栏'),
+                                    ),
+                                    ButtonSegment(
+                                      value: 'auto',
+                                      label: Text('宽屏双栏'),
+                                    ),
+                                    ButtonSegment(
+                                      value: 'always',
+                                      label: Text('始终双栏'),
+                                    ),
+                                  ],
+                                  selected: {_twoColumnMode},
+                                  onSelectionChanged: (selection) {
+                                    final value = selection.first;
+                                    setState(() => _twoColumnMode = value);
+                                    widget.notifier.updateTwoColumnMode(value);
+                                  },
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ],
                     if (widget.isPdf) ...[
                       const SizedBox(height: 16),
@@ -873,7 +918,7 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
                       const SizedBox(height: 8),
                       Row(
                         children: [
-                          Text('点击左右翻页', style: theme.textTheme.titleSmall),
+                          Text('点击翻页', style: theme.textTheme.titleSmall),
                           const Spacer(),
                           Switch(
                             key: const Key('quick-settings-tap-to-turn-page'),
@@ -885,6 +930,49 @@ class _QuickSettingsContentState extends State<_QuickSettingsContent> {
                           ),
                         ],
                       ),
+                      if (_tapToTurnPage) ...[
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            Text('翻页热区', style: theme.textTheme.titleSmall),
+                            const SizedBox(width: 12),
+                            Flexible(
+                              child: Align(
+                                alignment: Alignment.centerRight,
+                                child: FittedBox(
+                                  fit: BoxFit.scaleDown,
+                                  child: SegmentedButton<String>(
+                                    key: const Key(
+                                      'quick-settings-tap-zone-mode',
+                                    ),
+                                    showSelectedIcon: false,
+                                    segments: const [
+                                      ButtonSegment(
+                                        value: 'standard',
+                                        label: Text('左右'),
+                                      ),
+                                      ButtonSegment(
+                                        value: 'oneHandNext',
+                                        label: Text('单手'),
+                                      ),
+                                      ButtonSegment(
+                                        value: 'vertical',
+                                        label: Text('上下'),
+                                      ),
+                                    ],
+                                    selected: {_tapZoneMode},
+                                    onSelectionChanged: (selection) {
+                                      final value = selection.first;
+                                      setState(() => _tapZoneMode = value);
+                                      widget.notifier.updateTapZoneMode(value);
+                                    },
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ],
                     ],
                     const SizedBox(height: 8),
                     Row(

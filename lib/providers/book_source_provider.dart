@@ -3,6 +3,7 @@ import 'package:uuid/uuid.dart';
 
 import '../models/book_source.dart';
 import '../services/book_source_sync_service.dart';
+import '../services/note_writeback_service.dart';
 import 'book_provider.dart';
 import 'database_provider.dart';
 import 'preferences_provider.dart';
@@ -121,4 +122,8 @@ final autoBookSourceSyncServiceProvider =
     syncService: ref.watch(bookSourceSyncServiceProvider),
     store: ref.watch(bookSourceStoreProvider),
   );
+});
+
+final noteWritebackServiceProvider = Provider<NoteWritebackService>((ref) {
+  return NoteWritebackService();
 });

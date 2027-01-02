@@ -1,6 +1,7 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/app_database.dart';
 import '../services/note_service.dart';
+import 'book_source_provider.dart';
 import 'database_provider.dart';
 import 'webdav_provider.dart';
 
@@ -9,6 +10,13 @@ final noteServiceProvider = Provider<NoteService>((ref) {
     ref.watch(noteDaoProvider),
     ref.watch(databaseProvider),
     tombstoneStore: ref.watch(readingStateTombstoneStoreProvider),
+    logicalSyncKeyProvider: () {
+      try {
+        return ref.read(bookSourceStoreProvider).buildLogicalSyncKeyMap();
+      } on UnimplementedError {
+        return const {};
+      }
+    },
   );
 });
 

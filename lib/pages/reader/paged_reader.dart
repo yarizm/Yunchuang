@@ -30,6 +30,7 @@ class PagedReader extends FormatReader {
   final int paragraphIndent;
   final double topContentPadding;
   final bool chinesePunctuationOptimization;
+  final String twoColumnMode;
   final String? chapterTitle;
   final ValueChanged<String>? onAiAction;
   final ValueChanged<String>? onTranslateAction;
@@ -78,6 +79,7 @@ class PagedReader extends FormatReader {
     this.topContentPadding = ReadingDefaults.topContentPadding,
     this.chinesePunctuationOptimization =
         ReadingDefaults.chinesePunctuationOptimization,
+    this.twoColumnMode = ReadingDefaults.twoColumnMode,
     this.onAiAction,
     this.onTranslateAction,
     this.onTtsAction,
@@ -148,13 +150,50 @@ class _PagedReaderState extends State<PagedReader> {
   static const _wheelTurnThreshold = 30.0;
   static const _inputTurnDuration = Duration(milliseconds: 300);
 
+  /// 宽屏双栏对开页的触发宽度与中缝间距。
+  static const _twoColumnAutoMinWidth = 840.0;
+  static const _twoColumnAlwaysMinWidth = 520.0;
+  static const _twoColumnGutter = 36.0;
+
   late PageController _pageController;
   List<PageBox> _pages = const [];
   List<int> _pageOffsets = [];
+  bool _activeTwoColumn = false;
   int _currentPage = 0;
   double _pageHeight = 0;
   double _pageWidth = 0;
   double _lastPageTopPadding = -1;
+
+  bool _shouldUseTwoColumns(double viewportWidth) {
+    switch (widget.twoColumnMode) {
+      case 'always':
+        return viewportWidth >= _twoColumnAlwaysMinWidth;
+      case 'auto':
+        return viewportWidth >= _twoColumnAutoMinWidth;
+      case 'off':
+      default:
+        return false;
+    }
+  }
+
+  int get _spreadCount {
+    if (_pageOffsets.isEmpty) return 0;
+    return _activeTwoColumn
+        ? (_pageOffsets.length + 1) ~/ 2
+        : _pageOffsets.length;
+  }
+
+  int _spreadForColumn(int columnIndex) {
+    if (_pageOffsets.isEmpty) return 0;
+    final clamped = columnIndex.clamp(0, _pageOffsets.length - 1);
+    return _activeTwoColumn ? clamped ~/ 2 : clamped;
+  }
+
+  int _firstColumnOfSpread(int spreadIndex) {
+    if (_pageOffsets.isEmpty) return 0;
+    final col = _activeTwoColumn ? spreadIndex * 2 : spreadIndex;
+    return col.clamp(0, _pageOffsets.length - 1);
+  }
   DateTime? _lastAdvanceBeyondLastAt;
   DateTime? _lastRetreatBeforeFirstAt;
   Timer? _chapterBoundaryTimer;
@@ -364,13 +403,15 @@ class _PagedReaderState extends State<PagedReader> {
     _isComputingPages = true;
 
     try {
-      if (_pageWidth != width) {
+      final useTwoColumns = _shouldUseTwoColumns(width);
+      if (_pageWidth != width || _activeTwoColumn != useTwoColumns) {
         _paragraphLineCache.clear();
       }
 
       _pageHeight = height;
       _pageWidth = width;
       _lastPageTopPadding = topPadding;
+      _activeTwoColumn = useTwoColumns;
 
       final anchor =
           _pageOffsets.isEmpty ? widget.initialPosition : currentPosition;
@@ -378,6 +419,7 @@ class _PagedReaderState extends State<PagedReader> {
         _pageWidth,
         _pageHeight,
         revision,
+        useTwoColumns: useTwoColumns,
       );
 
       if (!mounted ||
@@ -395,7 +437,7 @@ class _PagedReaderState extends State<PagedReader> {
           ? const [0]
           : [for (final page in nextPages) page.startOffset];
       final startPage =
-          anchor >= 1.0 ? _pageOffsets.length - 1 : _pageForPosition(anchor);
+          anchor >= 1.0 ? _spreadCount - 1 : _pageForPosition(anchor);
       _currentPage = startPage;
       _pageTurnOrigin = null;
       _inputTurnTarget = null;
@@ -452,12 +494,16 @@ class _PagedReaderState extends State<PagedReader> {
   Future<List<PageBox>?> _paginateContentAsync(
     double pageWidth,
     double pageHeight,
-    int revision,
-  ) async {
+    int revision, {
+    required bool useTwoColumns,
+  }) async {
     if (widget.content.isEmpty) return const [];
 
     final textDirection = Directionality.maybeOf(context) ?? TextDirection.ltr;
-    final contentWidth = math.max(1.0, pageWidth - widget.margin * 2);
+    final availableWidth = math.max(1.0, pageWidth - widget.margin * 2);
+    final contentWidth = useTwoColumns
+        ? math.max(1.0, (availableWidth - _twoColumnGutter) / 2)
+        : availableWidth;
     // 正文是 SelectableText，底下的 RenderEditable 排版时先从宽度里扣掉
     // 光标的位置（1 像素间隙 + 光标宽 2 像素）。宽度对齐后保留一行安全
     // 缓冲（对抗西文单词在句级高亮拆分时的断行微差），较原先两行余量收回一行。
@@ -607,7 +653,7 @@ class _PagedReaderState extends State<PagedReader> {
     );
   }
 
-  int _pageForOffset(int target) {
+  int _columnForOffset(int target) {
     if (_pageOffsets.length <= 1) return 0;
     var low = 0;
     var high = _pageOffsets.length - 1;
@@ -622,9 +668,12 @@ class _PagedReaderState extends State<PagedReader> {
     return high.clamp(0, _pageOffsets.length - 1);
   }
 
+  int _pageForOffset(int target) => _spreadForColumn(_columnForOffset(target));
+
   double _positionForPage(int page) {
     if (_pageOffsets.isEmpty || widget.content.isEmpty) return 0.0;
-    return (_pageOffsets[page] / widget.content.length).clamp(0.0, 1.0);
+    final col = _firstColumnOfSpread(page);
+    return (_pageOffsets[col] / widget.content.length).clamp(0.0, 1.0);
   }
 
   void _scheduleTtsPageTurn() {
@@ -685,6 +734,7 @@ class _PagedReaderState extends State<PagedReader> {
         oldWidget.topContentPadding != widget.topContentPadding ||
         oldWidget.chinesePunctuationOptimization !=
             widget.chinesePunctuationOptimization ||
+        oldWidget.twoColumnMode != widget.twoColumnMode ||
         oldWidget.chapterTitle != widget.chapterTitle ||
         oldWidget.content != widget.content ||
         oldWidget.htmlContent != widget.htmlContent;
@@ -755,7 +805,7 @@ class _PagedReaderState extends State<PagedReader> {
   }
 
   bool _requestAdvanceBeyondLast() {
-    if (_currentPage < _pageOffsets.length - 1 ||
+    if (_currentPage < _spreadCount - 1 ||
         widget.onAdvanceBeyondLast == null) {
       return false;
     }
@@ -859,13 +909,13 @@ class _PagedReaderState extends State<PagedReader> {
 
   /// 鼠标滚轮、键盘翻一页。越过本章两头时交给换章，和手指拖过头一样。
   void _turnPageBy(int step) {
-    if (_pageOffsets.isEmpty || !_pageController.hasClients) return;
+    if (_spreadCount == 0 || !_pageController.hasClients) return;
     final target = (_inputTurnTarget ?? _currentPage) + step;
     if (target < 0) {
       _requestRetreatBeforeFirst();
       return;
     }
-    if (target >= _pageOffsets.length) {
+    if (target >= _spreadCount) {
       _requestAdvanceBeyondLast();
       return;
     }
@@ -881,14 +931,49 @@ class _PagedReaderState extends State<PagedReader> {
     });
   }
 
-  Widget _buildPage(int index, int pageCount) {
-    final start = _pageOffsets[index];
-    final end = index < _pages.length
-        ? _pages[index].endOffset.clamp(start, widget.content.length)
-        : (index < pageCount - 1
-            ? _pageOffsets[index + 1]
+  Widget _buildSingleColumn(int columnIndex, int columnCount) {
+    final start = _pageOffsets[columnIndex];
+    final end = columnIndex < _pages.length
+        ? _pages[columnIndex].endOffset.clamp(start, widget.content.length)
+        : (columnIndex < columnCount - 1
+            ? _pageOffsets[columnIndex + 1]
             : widget.content.length);
     final pageText = widget.content.substring(start, end);
+
+    return columnIndex == 0 && _hasChapterTitle
+        ? Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: _titleBottomSpacing),
+                child: Text(
+                  widget.chapterTitle!,
+                  style: _titleStyle,
+                ),
+              ),
+              _buildParagraphs(pageText, start),
+            ],
+          )
+        : _buildParagraphs(pageText, start);
+  }
+
+  Widget _buildPage(int spreadIndex, int columnCount) {
+    if (!_activeTwoColumn) {
+      return Padding(
+        padding: EdgeInsets.fromLTRB(
+          widget.margin,
+          _effectiveTopPadding,
+          widget.margin,
+          _pageBottomPadding,
+        ),
+        child: _buildSingleColumn(spreadIndex, columnCount),
+      );
+    }
+
+    final leftColumn = spreadIndex * 2;
+    final rightColumn = leftColumn + 1;
+    final dividerColor =
+        Theme.of(context).colorScheme.outlineVariant.withValues(alpha: 0.28);
 
     return Padding(
       padding: EdgeInsets.fromLTRB(
@@ -897,21 +982,42 @@ class _PagedReaderState extends State<PagedReader> {
         widget.margin,
         _pageBottomPadding,
       ),
-      child: index == 0 && _hasChapterTitle
-          ? Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Padding(
-                  padding: const EdgeInsets.only(bottom: _titleBottomSpacing),
-                  child: Text(
-                    widget.chapterTitle!,
-                    style: _titleStyle,
+      child: Row(
+        key: ValueKey('paged-two-column-spread-$spreadIndex'),
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: _buildSingleColumn(leftColumn, columnCount),
+          ),
+          SizedBox(
+            width: _twoColumnGutter,
+            child: Center(
+              child: Container(
+                width: 1,
+                height: double.infinity,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      dividerColor.withValues(alpha: 0.0),
+                      dividerColor,
+                      dividerColor,
+                      dividerColor.withValues(alpha: 0.0),
+                    ],
+                    stops: const [0.0, 0.12, 0.88, 1.0],
                   ),
                 ),
-                _buildParagraphs(pageText, start),
-              ],
-            )
-          : _buildParagraphs(pageText, start),
+              ),
+            ),
+          ),
+          Expanded(
+            child: rightColumn < columnCount
+                ? _buildSingleColumn(rightColumn, columnCount)
+                : const SizedBox.shrink(),
+          ),
+        ],
+      ),
     );
   }
 
@@ -1157,6 +1263,17 @@ class _PagedReaderState extends State<PagedReader> {
         }
 
         final pageCount = _pageOffsets.length;
+        final spreadCount = _spreadCount;
+        final String pageIndicatorText;
+        if (_activeTwoColumn) {
+          final leftPage = _firstColumnOfSpread(_currentPage) + 1;
+          final rightPage = math.min(leftPage + 1, pageCount);
+          pageIndicatorText = leftPage == rightPage
+              ? '$leftPage / $pageCount'
+              : '$leftPage–$rightPage / $pageCount';
+        } else {
+          pageIndicatorText = '${_currentPage + 1} / $pageCount';
+        }
         return Column(
           children: [
             SizedBox(
@@ -1176,7 +1293,7 @@ class _PagedReaderState extends State<PagedReader> {
                       onNotification: _handleScrollNotification,
                       child: PageView.builder(
                         controller: _pageController,
-                        itemCount: pageCount,
+                        itemCount: spreadCount,
                         scrollDirection: Axis.horizontal,
                         physics: const PageScrollPhysics(),
                         onPageChanged: (page) {
@@ -1185,7 +1302,8 @@ class _PagedReaderState extends State<PagedReader> {
                           } else {
                             _currentPage = page;
                           }
-                          widget.onPageChanged?.call(page);
+                          widget.onPageChanged
+                              ?.call(_firstColumnOfSpread(page));
                           widget.onPositionChanged
                               ?.call(_positionForPage(page));
                         },
@@ -1206,7 +1324,7 @@ class _PagedReaderState extends State<PagedReader> {
               child: Center(
                 child: pageCount > 1
                     ? Text(
-                        '${_currentPage + 1} / $pageCount',
+                        pageIndicatorText,
                         style: TextStyle(
                           fontSize: 12,
                           color: Theme.of(context)

@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../providers/preferences_provider.dart';
+import '../../providers/text_cleanup_provider.dart';
 import '../../providers/ui_provider.dart';
 import '../../services/custom_font_service.dart';
 import '../../utils/app_orientation.dart';
@@ -11,8 +12,9 @@ import '../../theme/reader_theme.dart';
 import '../../widgets/glass_container.dart';
 import '../../widgets/reader_paper_picker.dart';
 import '../../utils/font_utils.dart';
+import '../reader/text_cleanup_sheet.dart';
 
-/// 阅读偏好设置：字号、行距、主题
+/// 阅读偏好设置：字号、行距、主题、排版、双栏、热区与全局净化纠音
 class ReadingPreferencesPage extends ConsumerWidget {
   const ReadingPreferencesPage({super.key});
 
@@ -20,6 +22,11 @@ class ReadingPreferencesPage extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final prefs = ref.watch(preferencesProvider);
     final notifier = ref.read(preferencesProvider.notifier);
+    final globalCleanupCount = ref.watch(
+      textCleanupRulesProvider.select(
+        (rules) => rules.where((r) => r.bookId == null && r.enabled).length,
+      ),
+    );
     final theme = Theme.of(context);
     // 一次算好给下面的预览用。这一页有滑块，每帧都会重建。
     final preview = readerPreviewColors(
@@ -243,21 +250,53 @@ class ReadingPreferencesPage extends ConsumerWidget {
           GlassContainer.stable(
             padding: const EdgeInsets.all(20),
             margin: const EdgeInsets.only(bottom: 16),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('保持亮屏', style: theme.textTheme.titleSmall),
-                      const SizedBox(height: 4),
-                      Text('阅读时屏幕不自动熄灭', style: theme.textTheme.bodySmall),
-                    ],
-                  ),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('中文标点挤压与禁则', style: theme.textTheme.titleSmall),
+                          const SizedBox(height: 4),
+                          Text(
+                            '分页排版时压缩连续全角标点并避免行首出现句末标点',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      key: const Key('reading-prefs-chinese-punctuation'),
+                      value: prefs.chinesePunctuationOptimization,
+                      onChanged: notifier.updateChinesePunctuationOptimization,
+                    ),
+                  ],
                 ),
-                Switch(
-                  value: prefs.keepScreenOn,
-                  onChanged: (v) => notifier.updateKeepScreenOn(v),
+                const Divider(height: 24),
+                Text('双栏分页', style: theme.textTheme.titleSmall),
+                const SizedBox(height: 4),
+                Text(
+                  '桌面端或平板横屏下可并排显示左右两页',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                SizedBox(
+                  width: double.infinity,
+                  child: SegmentedButton<String>(
+                    key: const Key('reading-prefs-two-column-mode'),
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(value: 'off', label: Text('单栏')),
+                      ButtonSegment(value: 'auto', label: Text('宽屏双栏')),
+                      ButtonSegment(value: 'always', label: Text('始终双栏')),
+                    ],
+                    selected: {prefs.twoColumnMode},
+                    onSelectionChanged: (s) =>
+                        notifier.updateTwoColumnMode(s.first),
+                  ),
                 ),
               ],
             ),
@@ -265,27 +304,158 @@ class ReadingPreferencesPage extends ConsumerWidget {
           GlassContainer.stable(
             padding: const EdgeInsets.all(20),
             margin: const EdgeInsets.only(bottom: 16),
-            child: Row(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text('点击左右翻页', style: theme.textTheme.titleSmall),
-                      const SizedBox(height: 4),
-                      Text(
-                        '翻页模式下点左侧上一页、点右侧下一页，点中间呼出工具栏',
-                        style: theme.textTheme.bodySmall,
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('点击翻页', style: theme.textTheme.titleSmall),
+                          const SizedBox(height: 4),
+                          Text(
+                            '翻页模式下轻点屏幕边缘翻页，轻点中间呼出工具栏',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ],
                       ),
-                    ],
-                  ),
+                    ),
+                    Switch(
+                      key: const Key('reading-prefs-tap-to-turn-page'),
+                      value: prefs.tapToTurnPage,
+                      onChanged: (v) => notifier.updateTapToTurnPage(v),
+                    ),
+                  ],
                 ),
-                Switch(
-                  key: const Key('reading-prefs-tap-to-turn-page'),
-                  value: prefs.tapToTurnPage,
-                  onChanged: (v) => notifier.updateTapToTurnPage(v),
+                if (prefs.tapToTurnPage) ...[
+                  const SizedBox(height: 12),
+                  Text('翻页热区', style: theme.textTheme.labelMedium),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<String>(
+                      key: const Key('reading-prefs-tap-zone-mode'),
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: 'standard', label: Text('左右')),
+                        ButtonSegment(value: 'oneHandNext', label: Text('单手')),
+                        ButtonSegment(value: 'vertical', label: Text('上下')),
+                      ],
+                      selected: {prefs.tapZoneMode},
+                      onSelectionChanged: (s) =>
+                          notifier.updateTapZoneMode(s.first),
+                    ),
+                  ),
+                ],
+                const Divider(height: 24),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('音量键翻页', style: theme.textTheme.titleSmall),
+                          const SizedBox(height: 4),
+                          Text(
+                            '阅读时用音量加/减键上下翻页（听书播放期间自动交还音量控制）',
+                            style: theme.textTheme.bodySmall,
+                          ),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      key: const Key('reading-prefs-volume-key-turn-page'),
+                      value: prefs.volumeKeyTurnPage,
+                      onChanged: notifier.updateVolumeKeyTurnPage,
+                    ),
+                  ],
+                ),
+                const Divider(height: 24),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text('保持亮屏', style: theme.textTheme.titleSmall),
+                          const SizedBox(height: 4),
+                          Text('阅读时屏幕不自动熄灭', style: theme.textTheme.bodySmall),
+                        ],
+                      ),
+                    ),
+                    Switch(
+                      value: prefs.keepScreenOn,
+                      onChanged: (v) => notifier.updateKeepScreenOn(v),
+                    ),
+                  ],
                 ),
               ],
+            ),
+          ),
+          GlassContainer.stable(
+            padding: const EdgeInsets.all(20),
+            margin: const EdgeInsets.only(bottom: 16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('沉浸页脚信息', style: theme.textTheme.titleSmall),
+                const SizedBox(height: 4),
+                Text(
+                  '控制隐藏工具栏时阅读页底部显示的状态项',
+                  style: theme.textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilterChip(
+                      key: const Key('reading-prefs-footer-time'),
+                      label: const Text('显示时间'),
+                      selected: prefs.footerShowTime,
+                      onSelected: notifier.updateFooterShowTime,
+                    ),
+                    FilterChip(
+                      key: const Key('reading-prefs-footer-battery'),
+                      label: const Text('显示电量'),
+                      selected: prefs.footerShowBattery,
+                      onSelected: notifier.updateFooterShowBattery,
+                    ),
+                    FilterChip(
+                      key: const Key('reading-prefs-footer-remaining'),
+                      label: const Text('显示本章剩余'),
+                      selected: prefs.footerShowRemaining,
+                      onSelected: notifier.updateFooterShowRemaining,
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          GlassContainer.stable(
+            padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 8),
+            margin: const EdgeInsets.only(bottom: 16),
+            child: Material(
+              type: MaterialType.transparency,
+              child: ListTile(
+                key: const Key('reading-prefs-global-cleanup'),
+                leading: const Icon(Icons.cleaning_services_outlined),
+                title: const Text('全局文本净化与听书纠音'),
+                subtitle: Text(
+                  globalCleanupCount == 0
+                      ? '配置全局去水印规则与听书多音字纠音词典'
+                      : '已启用 $globalCleanupCount 条全局规则',
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: () => showModalBottomSheet<void>(
+                  context: context,
+                  isScrollControlled: true,
+                  backgroundColor: Colors.transparent,
+                  builder: (_) => const TextCleanupSheet(),
+                ),
+              ),
             ),
           ),
           GlassContainer.stable(

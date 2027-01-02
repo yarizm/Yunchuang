@@ -48,6 +48,8 @@ class ReadingPreferences {
   final bool footerShowTime;
   final bool footerShowBattery;
   final bool footerShowRemaining;
+  final String twoColumnMode;
+  final String tapZoneMode;
 
   const ReadingPreferences({
     this.fontSize = ReadingDefaults.fontSize,
@@ -89,6 +91,8 @@ class ReadingPreferences {
     this.footerShowTime = ReadingDefaults.footerShowTime,
     this.footerShowBattery = ReadingDefaults.footerShowBattery,
     this.footerShowRemaining = ReadingDefaults.footerShowRemaining,
+    this.twoColumnMode = ReadingDefaults.twoColumnMode,
+    this.tapZoneMode = ReadingDefaults.tapZoneMode,
   });
 
   ReadingPreferences copyWith({
@@ -132,6 +136,8 @@ class ReadingPreferences {
     bool? footerShowTime,
     bool? footerShowBattery,
     bool? footerShowRemaining,
+    String? twoColumnMode,
+    String? tapZoneMode,
   }) {
     return ReadingPreferences(
       fontSize: fontSize ?? this.fontSize,
@@ -178,6 +184,8 @@ class ReadingPreferences {
       footerShowTime: footerShowTime ?? this.footerShowTime,
       footerShowBattery: footerShowBattery ?? this.footerShowBattery,
       footerShowRemaining: footerShowRemaining ?? this.footerShowRemaining,
+      twoColumnMode: twoColumnMode ?? this.twoColumnMode,
+      tapZoneMode: tapZoneMode ?? this.tapZoneMode,
     );
   }
 
@@ -238,6 +246,8 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
   static const _kFooterShowTime = 'footerShowTime';
   static const _kFooterShowBattery = 'footerShowBattery';
   static const _kFooterShowRemaining = 'footerShowRemaining';
+  static const _kTwoColumnMode = 'twoColumnMode';
+  static const _kTapZoneMode = 'tapZoneMode';
 
   @override
   ReadingPreferences build() {
@@ -317,6 +327,8 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
           ReadingDefaults.footerShowBattery,
       footerShowRemaining: prefs.getBool(_kFooterShowRemaining) ??
           ReadingDefaults.footerShowRemaining,
+      twoColumnMode: _readTwoColumnMode(prefs),
+      tapZoneMode: _readTapZoneMode(prefs),
     );
   }
 
@@ -563,6 +575,22 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
     ref.read(sharedPreferencesProvider).setBool(_kFooterShowRemaining, value);
   }
 
+  void updateTwoColumnMode(String value) {
+    final normalized =
+        const {'off', 'auto', 'always'}.contains(value) ? value : 'off';
+    state = state.copyWith(twoColumnMode: normalized);
+    ref.read(sharedPreferencesProvider).setString(_kTwoColumnMode, normalized);
+  }
+
+  void updateTapZoneMode(String value) {
+    final normalized =
+        const {'standard', 'oneHandNext', 'vertical'}.contains(value)
+            ? value
+            : 'standard';
+    state = state.copyWith(tapZoneMode: normalized);
+    ref.read(sharedPreferencesProvider).setString(_kTapZoneMode, normalized);
+  }
+
   double _readReadingBrightness(SharedPreferences prefs) {
     final value = prefs.getDouble(_kReadingBrightness) ?? -1;
     if (value == -1 || (value >= 0.05 && value <= 1)) {
@@ -579,6 +607,21 @@ class PreferencesNotifier extends Notifier<ReadingPreferences> {
   String _readPdfPageLayout(SharedPreferences prefs) {
     final value = prefs.getString(_kPdfPageLayout) ?? 'single';
     return const {'single', 'double'}.contains(value) ? value : 'single';
+  }
+
+  String _readTwoColumnMode(SharedPreferences prefs) {
+    final value =
+        prefs.getString(_kTwoColumnMode) ?? ReadingDefaults.twoColumnMode;
+    return const {'off', 'auto', 'always'}.contains(value)
+        ? value
+        : ReadingDefaults.twoColumnMode;
+  }
+
+  String _readTapZoneMode(SharedPreferences prefs) {
+    final value = prefs.getString(_kTapZoneMode) ?? ReadingDefaults.tapZoneMode;
+    return const {'standard', 'oneHandNext', 'vertical'}.contains(value)
+        ? value
+        : ReadingDefaults.tapZoneMode;
   }
 }
 

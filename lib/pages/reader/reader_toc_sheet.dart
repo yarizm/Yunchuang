@@ -23,6 +23,8 @@ class ReaderTocSheet {
     Future<List<Note>> Function()? loadNotes,
     ValueChanged<Note>? onNoteSelected,
     Future<void> Function(Note note)? onNoteDeleted,
+    Future<List<Chapter>?> Function()? onSyncRemoteBook,
+    VoidCallback? onSyncNotesToSource,
   }) {
     final openStopwatch = Stopwatch()..start();
     final openTimeline = developer.TimelineTask()
@@ -49,6 +51,8 @@ class ReaderTocSheet {
         loadNotes: loadNotes,
         onNoteSelected: onNoteSelected,
         onNoteDeleted: onNoteDeleted,
+        onSyncRemoteBook: onSyncRemoteBook,
+        onSyncNotesToSource: onSyncNotesToSource,
       ),
     );
 
@@ -78,6 +82,8 @@ class _ReaderTocSheetBody extends StatefulWidget {
   final Future<List<Note>> Function()? loadNotes;
   final ValueChanged<Note>? onNoteSelected;
   final Future<void> Function(Note note)? onNoteDeleted;
+  final Future<List<Chapter>?> Function()? onSyncRemoteBook;
+  final VoidCallback? onSyncNotesToSource;
 
   const _ReaderTocSheetBody({
     required this.chapters,
@@ -89,6 +95,8 @@ class _ReaderTocSheetBody extends StatefulWidget {
     this.loadNotes,
     this.onNoteSelected,
     this.onNoteDeleted,
+    this.onSyncRemoteBook,
+    this.onSyncNotesToSource,
   });
 
   @override
@@ -100,11 +108,13 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
 
   ScrollController? _tocScrollController;
   final TextEditingController _filterController = TextEditingController();
-  late final Map<int, Chapter> _chaptersById;
-  late final Map<int, int> _chapterIndicesById;
+  late List<Chapter> _chapters;
+  late Map<int, Chapter> _chaptersById;
+  late Map<int, int> _chapterIndicesById;
 
   late int _previewChapterIndex;
   bool _reversed = false;
+  bool _syncingRemote = false;
   String _filterQuery = '';
   List<int>? _filteredIndices;
 
@@ -119,15 +129,53 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
   @override
   void initState() {
     super.initState();
+    _chapters = widget.chapters;
     _previewChapterIndex = widget.controller.currentChapterIndex;
-    _chaptersById = {
-      for (final chapter in widget.chapters) chapter.id: chapter,
-    };
-    _chapterIndicesById = {
-      for (var i = 0; i < widget.chapters.length; i++) widget.chapters[i].id: i,
-    };
+    _rebuildChapterMaps();
     unawaited(_loadBookmarks());
     unawaited(_loadNotes());
+  }
+
+  void _rebuildChapterMaps() {
+    _chaptersById = {
+      for (final chapter in _chapters) chapter.id: chapter,
+    };
+    _chapterIndicesById = {
+      for (var i = 0; i < _chapters.length; i++) _chapters[i].id: i,
+    };
+  }
+
+  Future<void> _handleSyncRemoteBook() async {
+    final handler = widget.onSyncRemoteBook;
+    if (handler == null || _syncingRemote) return;
+    setState(() => _syncingRemote = true);
+    try {
+      final updated = await handler();
+      if (!mounted) return;
+      if (updated != null) {
+        setState(() {
+          _chapters = updated;
+          _rebuildChapterMaps();
+          if (_chapters.isNotEmpty) {
+            _previewChapterIndex = _previewChapterIndex
+                .clamp(0, _chapters.length - 1)
+                .toInt();
+          } else {
+            _previewChapterIndex = 0;
+          }
+          if (_filterQuery.isNotEmpty) {
+            _filteredIndices = [
+              for (var i = 0; i < _chapters.length; i++)
+                if (_chapters[i].title.toLowerCase().contains(_filterQuery)) i,
+            ];
+          }
+        });
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _syncingRemote = false);
+      }
+    }
   }
 
   @override
@@ -208,8 +256,8 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
     List<int>? indices;
     if (normalized.isNotEmpty) {
       indices = <int>[];
-      for (var i = 0; i < widget.chapters.length; i++) {
-        if (widget.chapters[i].title.toLowerCase().contains(normalized)) {
+      for (var i = 0; i < _chapters.length; i++) {
+        if (_chapters[i].title.toLowerCase().contains(normalized)) {
           indices.add(i);
         }
       }
@@ -230,7 +278,7 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
         _tocScrollController!.jumpTo(0);
       } else {
         final visualIndex = _reversed
-            ? widget.chapters.length - 1 - _previewChapterIndex
+            ? _chapters.length - 1 - _previewChapterIndex
             : _previewChapterIndex;
         _scrollToVisualIndex(visualIndex);
       }
@@ -314,8 +362,7 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
     }
   }
 
-  int get _visibleChapterCount =>
-      _filteredIndices?.length ?? widget.chapters.length;
+  int get _visibleChapterCount => _filteredIndices?.length ?? _chapters.length;
 
   int _chapterIndexAtVisual(int visualIndex) {
     final filtered = _filteredIndices;
@@ -324,14 +371,14 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
           ? filtered[filtered.length - 1 - visualIndex]
           : filtered[visualIndex];
     }
-    return _reversed ? widget.chapters.length - 1 - visualIndex : visualIndex;
+    return _reversed ? _chapters.length - 1 - visualIndex : visualIndex;
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final screenHeight = MediaQuery.sizeOf(context).height;
-    final chapters = widget.chapters;
+    final chapters = _chapters;
     final showProgressSlider = chapters.isNotEmpty && _filteredIndices == null;
 
     // 滑杆只放在「目录」页：放在 TabBarView 外面时切到「书签」也会显示，
@@ -459,6 +506,24 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
                               ),
                             ),
                           ),
+                          if (widget.onSyncRemoteBook != null) ...[
+                            IconButton(
+                              key: const Key('toc-sync-remote-button'),
+                              tooltip: '检查新章',
+                              onPressed: _syncingRemote
+                                  ? null
+                                  : _handleSyncRemoteBook,
+                              icon: _syncingRemote
+                                  ? const SizedBox.square(
+                                      dimension: 18,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(Icons.cloud_sync_outlined),
+                            ),
+                            const SizedBox(width: 2),
+                          ],
                           Container(
                             padding: const EdgeInsets.symmetric(
                               horizontal: 12,
@@ -577,8 +642,7 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
                 message: _reversed ? '切换为正序' : '切换为倒序',
                 child: OutlinedButton.icon(
                   key: const Key('toc-sort-toggle'),
-                  onPressed:
-                      widget.chapters.length <= 1 ? null : _toggleReversed,
+                  onPressed: _chapters.length <= 1 ? null : _toggleReversed,
                   style: OutlinedButton.styleFrom(
                     visualDensity: VisualDensity.compact,
                     padding: const EdgeInsets.symmetric(
@@ -622,7 +686,7 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
                   itemCount: visibleCount,
                   itemBuilder: (ctx, visualIndex) {
                     final originalIndex = _chapterIndexAtVisual(visualIndex);
-                    final chapter = widget.chapters[originalIndex];
+                    final chapter = _chapters[originalIndex];
                     final isCurrent =
                         originalIndex == widget.controller.currentChapterIndex;
                     return _buildTocTile(
@@ -896,7 +960,7 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
     }
 
     final canDelete = widget.onNoteDeleted != null || widget.noteDao is NoteDao;
-    return ListView.separated(
+    final list = ListView.separated(
       padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
       itemCount: notes.length,
       separatorBuilder: (_, __) => const SizedBox(height: 8),
@@ -1037,6 +1101,39 @@ class _ReaderTocSheetBodyState extends State<_ReaderTocSheetBody> {
           ),
         );
       },
+    );
+    final syncNotes = widget.onSyncNotesToSource;
+    if (syncNotes == null) return list;
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+          child: Row(
+            children: [
+              Text(
+                '共 ${notes.length} 条划线与批注',
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: theme.colorScheme.onSurfaceVariant,
+                ),
+              ),
+              const Spacer(),
+              FilledButton.tonalIcon(
+                key: const Key('toc-sync-notes-button'),
+                onPressed: () {
+                  Navigator.pop(context);
+                  syncNotes();
+                },
+                style: FilledButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                ),
+                icon: const Icon(Icons.cloud_upload_outlined, size: 16),
+                label: const Text('同步到书源'),
+              ),
+            ],
+          ),
+        ),
+        Expanded(child: list),
+      ],
     );
   }
 }

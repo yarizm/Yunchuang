@@ -50,6 +50,16 @@ class _FakeSilverBulletService implements SilverBulletService {
       listRemoteBooks(config);
 
   @override
+  Future<void> writeFile(
+    SilverBulletConfig config,
+    String remotePath,
+    String content,
+  ) async {
+    if (failWith != null) throw failWith!;
+    contents[remotePath] = content;
+  }
+
+  @override
   Future<String> readFile(
     SilverBulletConfig config,
     String remotePath,

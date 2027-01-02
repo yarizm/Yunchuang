@@ -34,14 +34,17 @@ class NoteService {
   final NoteDao _noteDao;
   final AppDatabase _database;
   final ReadingStateTombstoneStore? _tombstoneStore;
+  final Map<int, String> Function()? _logicalSyncKeyProvider;
   final DateTime Function() _now;
 
   NoteService(
     this._noteDao,
     this._database, {
     ReadingStateTombstoneStore? tombstoneStore,
+    Map<int, String> Function()? logicalSyncKeyProvider,
     DateTime Function()? now,
   })  : _tombstoneStore = tombstoneStore,
+        _logicalSyncKeyProvider = logicalSyncKeyProvider,
         _now = now ?? DateTime.now;
 
   Future<List<Note>> getNotesForBook(int bookId) =>
@@ -157,6 +160,18 @@ class NoteService {
     await _noteDao.deleteNote(noteId);
   }
 
+  ({String? primary, String? legacyHash}) _resolveSyncKeys(Book? book) {
+    final legacyHash = book?.fileHash?.trim();
+    final normalizedLegacy =
+        (legacyHash != null && legacyHash.isNotEmpty) ? legacyHash : null;
+    if (book == null) return (primary: null, legacyHash: null);
+    final logical = _logicalSyncKeyProvider?.call()[book.id]?.trim();
+    if (logical != null && logical.isNotEmpty) {
+      return (primary: logical, legacyHash: normalizedLegacy);
+    }
+    return (primary: normalizedLegacy, legacyHash: null);
+  }
+
   Future<DateTime?> _clearDeletionTombstone(
     ReadingStateTombstoneStore store, {
     required int bookId,
@@ -171,8 +186,8 @@ class NoteService {
       final book = await (_database.select(_database.books)
             ..where((b) => b.id.equals(bookId)))
           .getSingleOrNull();
-      final hash = book?.fileHash?.trim();
-      if (hash == null || hash.isEmpty) return null;
+      final keys = _resolveSyncKeys(book);
+      if (keys.primary == null) return null;
       int? chapterSortOrder;
       if (chapterId != null) {
         final chapter = await (_database.select(_database.chapters)
@@ -188,11 +203,23 @@ class NoteService {
         selectedText: selectedText,
         createdAt: createdAt,
       );
-      return await store.removeDeletion(
-        bookHash: hash,
+      DateTime? latest = await store.removeDeletion(
+        bookHash: keys.primary!,
         noteKey: key,
         now: createdAt,
       );
+      if (keys.legacyHash != null && keys.legacyHash != keys.primary) {
+        final legacyDeletedAt = await store.removeDeletion(
+          bookHash: keys.legacyHash!,
+          noteKey: key,
+          now: createdAt,
+        );
+        if (legacyDeletedAt != null &&
+            (latest == null || legacyDeletedAt.isAfter(latest))) {
+          latest = legacyDeletedAt;
+        }
+      }
+      return latest;
     } catch (_) {
       return null;
     }
@@ -208,8 +235,8 @@ class NoteService {
       final book = await (_database.select(_database.books)
             ..where((b) => b.id.equals(note.bookId)))
           .getSingleOrNull();
-      final hash = book?.fileHash?.trim();
-      if (hash == null || hash.isEmpty) return;
+      final keys = _resolveSyncKeys(book);
+      if (keys.primary == null) return;
       int? chapterSortOrder;
       if (note.chapterId != null) {
         final chapter = await (_database.select(_database.chapters)
@@ -227,7 +254,7 @@ class NoteService {
       );
       final stamp = _now();
       await store.recordDeletion(
-        bookHash: hash,
+        bookHash: keys.primary!,
         noteKey: key,
         deletedAt: stamp,
         now: stamp,

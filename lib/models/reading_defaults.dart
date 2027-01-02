@@ -86,6 +86,12 @@ class ReadingDefaults {
   static const bool footerShowBattery = true;
   static const bool footerShowRemaining = true;
 
+  /// 翻页模式双栏对开布局：`off`（单栏）、`auto`（宽屏 ≥840dp 自动双栏）、`always`（≥520dp 始终双栏）。
+  static const String twoColumnMode = 'off';
+
+  /// 点击翻页热区方案：`standard`（左退右进）、`oneHandNext`（单手左右下均下一页，顶部上一页）、`vertical`（上退下进）。
+  static const String tapZoneMode = 'standard';
+
   // PDF 显示
   static const double pdfCropAmount = 0;
   static const double pdfContrast = 1;

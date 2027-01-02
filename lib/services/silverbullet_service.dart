@@ -263,6 +263,41 @@ class SilverBulletService {
     }
   }
 
+  /// 将 UTF-8 Markdown 文本写回 SilverBullet 空间（`PUT /.fs/<remotePath>`）。
+  Future<void> writeFile(
+    SilverBulletConfig config,
+    String remotePath,
+    String content,
+  ) async {
+    _ensureConfigured(config);
+    final cleanPath = remotePath.trim().replaceAll(RegExp(r'^/+'), '');
+    if (cleanPath.isEmpty) {
+      throw const SilverBulletException('远端文件路径不能为空');
+    }
+    try {
+      final options = _requestOptions(config, responseType: ResponseType.plain);
+      final headers = Map<String, dynamic>.from(options.headers ?? const {});
+      headers['Content-Type'] = 'text/markdown; charset=utf-8';
+      final response = await _dio.putUri<dynamic>(
+        Uri.parse(config.fileUrl(cleanPath)),
+        data: content,
+        options: options.copyWith(headers: headers),
+      );
+      _ensureNotAuthHtml(response);
+      final code = response.statusCode ?? 200;
+      if (code < 200 || code >= 300) {
+        throw SilverBulletException(
+          '写入 SilverBullet 失败（HTTP $code）',
+          statusCode: code,
+        );
+      }
+    } on SilverBulletException {
+      rethrow;
+    } on DioException catch (error) {
+      throw _translateError(error, '写入笔记失败（$cleanPath）');
+    }
+  }
+
   /// 将 `/.fs` 文件列表分组为书籍列表（去重规范化路径）。纯函数，便于单元测试。
   static List<SilverBulletRemoteBook> groupSilverBulletBooks(
     List<SilverBulletFileEntry> entries,

@@ -32,6 +32,7 @@ class ImmersiveReaderShell extends StatefulWidget {
   final VoidCallback? onTapLeftZone;
   final VoidCallback? onTapRightZone;
   final double tapZoneFraction;
+  final String tapZoneMode;
 
   const ImmersiveReaderShell({
     super.key,
@@ -58,6 +59,7 @@ class ImmersiveReaderShell extends StatefulWidget {
     this.onTapLeftZone,
     this.onTapRightZone,
     this.tapZoneFraction = 0.28,
+    this.tapZoneMode = 'standard',
   });
 
   @override
@@ -224,30 +226,69 @@ class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
         _hideToolbar();
       } else {
         final renderObject = context.findRenderObject();
-        final width = renderObject is RenderBox && renderObject.hasSize
-            ? renderObject.size.width
-            : 0.0;
-        final zoneFraction = widget.tapZoneFraction.clamp(0.1, 0.45);
-        if (width > 0 &&
-            widget.onTapLeftZone != null &&
-            end.dx < width * zoneFraction) {
-          scheduleMicrotask(() {
-            if (mounted && !widget.controller.toolbarVisible) {
-              widget.onTapLeftZone?.call();
-            }
-          });
-        } else if (width > 0 &&
-            widget.onTapRightZone != null &&
-            end.dx > width * (1 - zoneFraction)) {
-          scheduleMicrotask(() {
-            if (mounted && !widget.controller.toolbarVisible) {
-              widget.onTapRightZone?.call();
-            }
-          });
-        } else {
-          _showToolbar();
+        final size = renderObject is RenderBox && renderObject.hasSize
+            ? renderObject.size
+            : Size.zero;
+        final action = _resolveTapZoneAction(end, size);
+        switch (action) {
+          case _TapZoneAction.previous:
+            scheduleMicrotask(() {
+              if (mounted && !widget.controller.toolbarVisible) {
+                widget.onTapLeftZone?.call();
+              }
+            });
+          case _TapZoneAction.next:
+            scheduleMicrotask(() {
+              if (mounted && !widget.controller.toolbarVisible) {
+                widget.onTapRightZone?.call();
+              }
+            });
+          case _TapZoneAction.toolbar:
+            _showToolbar();
         }
       }
+    }
+  }
+
+  _TapZoneAction _resolveTapZoneAction(Offset localPos, Size size) {
+    final hasPrev = widget.onTapLeftZone != null;
+    final hasNext = widget.onTapRightZone != null;
+    if ((!hasPrev && !hasNext) || size.width <= 0 || size.height <= 0) {
+      return _TapZoneAction.toolbar;
+    }
+    final zoneFraction = widget.tapZoneFraction.clamp(0.1, 0.45);
+    switch (widget.tapZoneMode) {
+      case 'oneHandNext':
+        // 顶部窄区上一页，中部中心呼出工具栏，其余左/右/下均下一页（单手握持友好）。
+        if (hasPrev && localPos.dy < size.height * 0.22) {
+          return _TapZoneAction.previous;
+        }
+        final inCenterX = localPos.dx >= size.width * zoneFraction &&
+            localPos.dx <= size.width * (1 - zoneFraction);
+        final inCenterY = localPos.dy >= size.height * 0.22 &&
+            localPos.dy <= size.height * 0.72;
+        if (inCenterX && inCenterY) {
+          return _TapZoneAction.toolbar;
+        }
+        return hasNext ? _TapZoneAction.next : _TapZoneAction.toolbar;
+      case 'vertical':
+        // 上 30% 上一页，下 30% 下一页，中间 40% 呼出工具栏。
+        if (hasPrev && localPos.dy < size.height * 0.30) {
+          return _TapZoneAction.previous;
+        }
+        if (hasNext && localPos.dy > size.height * 0.70) {
+          return _TapZoneAction.next;
+        }
+        return _TapZoneAction.toolbar;
+      case 'standard':
+      default:
+        if (hasPrev && localPos.dx < size.width * zoneFraction) {
+          return _TapZoneAction.previous;
+        }
+        if (hasNext && localPos.dx > size.width * (1 - zoneFraction)) {
+          return _TapZoneAction.next;
+        }
+        return _TapZoneAction.toolbar;
     }
   }
 
@@ -818,3 +859,5 @@ class _ImmersiveReaderShellState extends State<ImmersiveReaderShell> {
     );
   }
 }
+
+enum _TapZoneAction { previous, next, toolbar }
