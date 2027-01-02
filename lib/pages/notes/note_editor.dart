@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../database/app_database.dart';
+import '../../providers/database_provider.dart';
 import '../../providers/note_provider.dart';
 import '../../services/note_service.dart';
 import '../../widgets/empty_state.dart';
 import '../../widgets/glass_container.dart';
+import '../../widgets/quote_card_sheet.dart';
 
 class NoteEditor extends ConsumerStatefulWidget {
   final int noteId;
@@ -246,6 +248,35 @@ class _NoteEditorState extends ConsumerState<NoteEditor> {
     }
   }
 
+  Future<void> _openQuoteCard(Note note) async {
+    final quoteText = (note.selectedText ?? '').trim();
+    final commentaryText = _contentController.text.trim();
+    if (quoteText.isEmpty && commentaryText.isEmpty) return;
+
+    var bookTitle = '未知书籍';
+    String? author;
+    try {
+      final book = await ref.read(bookDaoProvider).getBookById(note.bookId);
+      if (book != null) {
+        bookTitle = book.title;
+        author = book.author;
+      }
+    } catch (_) {
+      // 书籍元数据读取失败时回退默认书名，不阻断书摘卡片展示。
+    }
+    if (!mounted) return;
+    await showQuoteCardSheet(
+      context,
+      quote: quoteText.isNotEmpty ? quoteText : commentaryText,
+      commentary:
+          quoteText.isNotEmpty && commentaryText.isNotEmpty
+              ? commentaryText
+              : null,
+      bookTitle: bookTitle,
+      author: author,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -301,6 +332,13 @@ class _NoteEditorState extends ConsumerState<NoteEditor> {
         appBar: AppBar(
           title: const Text('编辑笔记'),
           actions: [
+            if ((note.selectedText ?? '').trim().isNotEmpty ||
+                _contentController.text.trim().isNotEmpty)
+              IconButton(
+                tooltip: '生成书摘卡片',
+                icon: const Icon(Icons.style_outlined),
+                onPressed: _busy ? null : () => _openQuoteCard(note),
+              ),
             IconButton(
               tooltip: '删除笔记',
               icon: const Icon(Icons.delete_outline),

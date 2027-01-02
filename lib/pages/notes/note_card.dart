@@ -9,6 +9,7 @@ class NoteCard extends StatelessWidget {
   final List<Tag> tags;
   final VoidCallback? onTap;
   final VoidCallback? onDelete;
+  final VoidCallback? onShareQuoteCard;
 
   const NoteCard({
     super.key,
@@ -16,6 +17,7 @@ class NoteCard extends StatelessWidget {
     this.tags = const [],
     this.onTap,
     this.onDelete,
+    this.onShareQuoteCard,
   });
 
   @override
@@ -76,13 +78,28 @@ class NoteCard extends StatelessWidget {
                         ],
                       ),
                     ),
-                    if (onDelete != null) ...[
-                      const SizedBox(width: 8),
-                      IconButton(
-                        tooltip: '删除笔记',
-                        icon: const Icon(Icons.delete_outline),
-                        color: theme.colorScheme.error,
-                        onPressed: onDelete,
+                    if (onShareQuoteCard != null || onDelete != null) ...[
+                      const SizedBox(width: 4),
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (onShareQuoteCard != null)
+                            IconButton(
+                              tooltip: '生成书摘卡片',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.style_outlined, size: 20),
+                              color: theme.colorScheme.primary,
+                              onPressed: onShareQuoteCard,
+                            ),
+                          if (onDelete != null)
+                            IconButton(
+                              tooltip: '删除笔记',
+                              visualDensity: VisualDensity.compact,
+                              icon: const Icon(Icons.delete_outline),
+                              color: theme.colorScheme.error,
+                              onPressed: onDelete,
+                            ),
+                        ],
                       ),
                     ],
                   ],

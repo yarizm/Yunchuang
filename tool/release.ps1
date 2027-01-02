@@ -55,7 +55,15 @@ try {
   }
   [IO.File]::WriteAllText($pubspecPath, $updated, [Text.UTF8Encoding]::new($false))
 
-  git add pubspec.yaml
+  $appVersionPath = Join-Path $root 'lib/utils/app_version.dart'
+  if (Test-Path $appVersionPath) {
+    $verContent = [IO.File]::ReadAllText($appVersionPath, [Text.UTF8Encoding]::new($false))
+    $verUpdated = [regex]::Replace($verContent, "const String kAppVersion = '[^']+';", "const String kAppVersion = '$Version';")
+    $verUpdated = [regex]::Replace($verUpdated, "const String kAppBuildNumber = '[^']+';", "const String kAppBuildNumber = '$nextBuild';")
+    [IO.File]::WriteAllText($appVersionPath, $verUpdated, [Text.UTF8Encoding]::new($false))
+  }
+
+  git add pubspec.yaml lib/utils/app_version.dart
   if ($LASTEXITCODE -ne 0) { throw 'git add 失败。' }
   git commit -m "release: $tag"
   if ($LASTEXITCODE -ne 0) { throw 'git commit 失败。' }

@@ -13,6 +13,7 @@ import 'reading_preferences.dart';
 import 'book_sources_page.dart';
 import 'translation_settings_page.dart';
 import 'vocabulary_page.dart';
+import 'about_update_page.dart';
 import '../../theme/glass_page_route.dart';
 
 class SettingsPage extends ConsumerWidget {
@@ -127,7 +128,7 @@ class SettingsPage extends ConsumerWidget {
                   ListTile(
                     leading: const Icon(Icons.text_fields),
                     title: const Text('阅读偏好'),
-                    subtitle: const Text('字号、行距、主题、纸张'),
+                    subtitle: const Text('字号、行距、排版、双栏与热区'),
                     trailing: const Icon(Icons.chevron_right),
                     onTap: () => Navigator.push(
                       context,
@@ -169,6 +170,17 @@ class SettingsPage extends ConsumerWidget {
                     onTap: () => Navigator.push(
                       context,
                       GlassPageRoute(builder: (_) => const ImportNotesPage()),
+                    ),
+                  ),
+                  const Divider(height: 1, indent: 56),
+                  ListTile(
+                    leading: const Icon(Icons.info_outline_rounded),
+                    title: const Text('关于与检查更新'),
+                    subtitle: const Text('查看版本并检查 GitHub Releases 新版'),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => Navigator.push(
+                      context,
+                      GlassPageRoute(builder: (_) => const AboutUpdatePage()),
                     ),
                   ),
                 ],

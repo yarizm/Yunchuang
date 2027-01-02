@@ -132,6 +132,43 @@ class MainActivity : AudioServiceActivity() {
                     }
                 }
 
+                "getAppVersion" -> {
+                    val versionName = try {
+                        val info = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                            packageManager.getPackageInfo(
+                                packageName,
+                                android.content.pm.PackageManager.PackageInfoFlags.of(0),
+                            )
+                        } else {
+                            @Suppress("DEPRECATION")
+                            packageManager.getPackageInfo(packageName, 0)
+                        }
+                        info.versionName
+                    } catch (_: Exception) {
+                        null
+                    }
+                    result.success(versionName)
+                }
+
+                "openUrl" -> {
+                    val rawUrl = call.argument<String>("url")?.trim()
+                    val uri = rawUrl?.let { android.net.Uri.parse(it) }
+                    if (uri == null || uri.scheme?.lowercase() != "https" || uri.host.isNullOrBlank()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    val opened = try {
+                        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(viewIntent)
+                        true
+                    } catch (_: Exception) {
+                        false
+                    }
+                    result.success(opened)
+                }
+
                 else -> result.notImplemented()
             }
         }
