@@ -11,6 +11,7 @@ import '../database/daos/book_dao.dart';
 import '../models/book_reading_status.dart';
 import '../parsers/txt_parser.dart';
 import '../parsers/epub_parser.dart';
+import '../parsers/markdown_parser.dart';
 import '../parsers/pdf_parser.dart';
 import '../utils/text_file_decoder.dart';
 import '../utils/app_data_directory.dart';
@@ -55,6 +56,8 @@ class _PreparedImport {
   final String format;
   final int storedFileSize;
   final ParsedMetadata metadata;
+  final String? seriesName;
+  final double? seriesIndex;
   final List<ParsedChapter> chapters;
 
   const _PreparedImport({
@@ -63,13 +66,15 @@ class _PreparedImport {
     required this.format,
     required this.storedFileSize,
     required this.metadata,
+    this.seriesName,
+    this.seriesIndex,
     required this.chapters,
   });
 }
 
 /// Service for importing, listing, and deleting books.
 ///
-/// Handles file copying to app storage, parsing (TXT/EPUB/PDF),
+/// Handles file copying to app storage, parsing (TXT/EPUB/PDF/Markdown),
 /// and database operations via [BookDao].
 ///
 /// FTS5 index updates are handled automatically by database triggers
@@ -78,7 +83,7 @@ class _PreparedImport {
 ///
 /// 文件选择器的过滤、目录扫描、导入前校验、桌面拖拽四处都用它。
 /// 此前这个列表在三个地方各写了一遍，加第四种格式要改四处。
-const supportedBookExtensions = {'txt', 'epub', 'pdf'};
+const supportedBookExtensions = {'txt', 'epub', 'pdf', 'md', 'markdown'};
 
 class BookService {
   final BookDao _bookDao;
@@ -196,6 +201,12 @@ class BookService {
           title: Value(prepared.metadata.title),
           author: Value(prepared.metadata.author),
           description: Value(prepared.metadata.description),
+          seriesName: prepared.seriesName == null
+              ? const Value.absent()
+              : Value(prepared.seriesName),
+          seriesIndex: prepared.seriesIndex == null
+              ? const Value.absent()
+              : Value(prepared.seriesIndex),
           filePath: Value(prepared.storedPath),
           coverPath: Value(prepared.coverPath),
           format: Value(prepared.format),
@@ -212,6 +223,21 @@ class BookService {
       }
       rethrow;
     }
+  }
+
+  /// 将包含多个 `.md` / `.markdown` 章节文件的本地文件夹整合导入为单本书。
+  Future<Book> importMarkdownDirectory(String directoryPath) async {
+    final parsed = await MarkdownParser.parseDirectory(directoryPath);
+    return upsertStructuredTextBook(
+      title: parsed.metadata.title,
+      author: parsed.metadata.author,
+      description: parsed.metadata.description,
+      seriesName: parsed.seriesName,
+      seriesIndex: parsed.seriesIndex,
+      coverBytes: parsed.coverBytes,
+      coverExtension: parsed.coverExtension,
+      chapters: parsed.chapters,
+    );
   }
 
   Future<_PreparedImport> _prepareImport(
@@ -237,6 +263,9 @@ class BookService {
       ParsedMetadata metadata;
       List<ParsedChapter> parsedChapters;
       List<int>? coverBytes;
+      String? seriesName;
+      double? seriesIndex;
+      var normalizedFormat = ext;
 
       switch (ext) {
         case 'epub':
@@ -253,6 +282,26 @@ class BookService {
           );
           metadata = result.metadata;
           parsedChapters = result.chapters;
+          break;
+        case 'md':
+        case 'markdown':
+          final content = await TextFileDecoder.readAsString(
+            destPath,
+            normalizeToUtf8: true,
+          );
+          final fallbackTitle = p.basenameWithoutExtension(analysis.sourcePath);
+          final result = await Isolate.run(
+            () => MarkdownParser.parseSingleFile(
+              content,
+              fallbackTitle: fallbackTitle,
+            ),
+          );
+          metadata = result.metadata;
+          parsedChapters = result.chapters;
+          seriesName = result.seriesName;
+          seriesIndex = result.seriesIndex;
+          // 统一按纯文本章节流接入阅读器、分页排版、FTS5、AI 与听书。
+          normalizedFormat = 'txt';
           break;
         case 'txt':
         default:
@@ -286,9 +335,11 @@ class BookService {
       return _PreparedImport(
         storedPath: destPath,
         coverPath: coverPath,
-        format: ext,
+        format: normalizedFormat,
         storedFileSize: await File(destPath).length(),
         metadata: metadata,
+        seriesName: seriesName,
+        seriesIndex: seriesIndex,
         chapters: parsedChapters,
       );
     } catch (_) {
@@ -300,7 +351,7 @@ class BookService {
     }
   }
 
-  /// 按现在的分章规则重新切一本 TXT，用应用里存的那份文件，不用再找原文件。
+  /// 按现在的分章规则重新切一本 TXT / Markdown，用应用里存的那份文件，不用再找原文件。
   ///
   /// 章节是导入时切好存进数据库的，分章规则改进以后，已经导入的书不会自己
   /// 变。返回切之前和切之后的章数。
@@ -308,7 +359,7 @@ class BookService {
     final book = await _bookDao.getBookById(bookId);
     if (book == null) throw StateError('书籍不存在');
     if (book.format != 'txt') {
-      throw UnsupportedError('只有 TXT 是按规则分章的');
+      throw UnsupportedError('只有 TXT 或 Markdown 是按规则分章的');
     }
     if (!await File(book.filePath).exists()) {
       throw FileSystemException('书籍文件不存在', book.filePath);
@@ -317,7 +368,17 @@ class BookService {
       book.filePath,
       normalizeToUtf8: true,
     );
-    final chapters = await Isolate.run(() => TxtParser.parseChapters(content));
+    final storedExt =
+        p.extension(book.filePath).toLowerCase().replaceFirst('.', '');
+    final chapters = storedExt == 'md' || storedExt == 'markdown'
+        ? (await Isolate.run(
+            () => MarkdownParser.parseSingleFile(
+              content,
+              fallbackTitle: book.title,
+            ),
+          ))
+            .chapters
+        : await Isolate.run(() => TxtParser.parseChapters(content));
     final before = (await _bookDao.getChapterSummariesForBook(bookId)).length;
     await _replaceChapters(
       bookId,

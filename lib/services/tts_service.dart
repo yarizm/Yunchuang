@@ -158,6 +158,26 @@ class TTSService extends ChangeNotifier {
   TTSVoice? _voice;
   String? _lastError;
   bool _disposed = false;
+  String Function(String text)? _speechPreprocessor;
+
+  /// 配置听书发音预处理（如多音字纠音词典、跳过括号旁白）。
+  ///
+  /// 仅转换发给语音引擎的文本，不改动章节原文偏移与正文高亮区间。
+  void setSpeechPreprocessor(String Function(String text)? preprocessor) {
+    if (identical(_speechPreprocessor, preprocessor)) return;
+    _speechPreprocessor = preprocessor;
+    _audioCache.clear();
+  }
+
+  String _applySpeechPreprocessor(String raw) {
+    final preprocessor = _speechPreprocessor;
+    if (preprocessor == null) return raw;
+    try {
+      return preprocessor(raw);
+    } catch (_) {
+      return raw;
+    }
+  }
   bool _ignoreCancel = false;
 
   /// 进度条显示的比例。拖动进度条时先变它，松手才真正跳过去。
@@ -528,11 +548,15 @@ class TTSService extends ChangeNotifier {
         final unitEnd = end == paragraphEnd
             ? _groupShortParagraphs(text, range.start, range.end)
             : range.end;
-        return _SpeechUnit(
-          range.start,
-          unitEnd,
-          text.substring(range.start, unitEnd),
-        );
+        final rawUnit = text.substring(range.start, unitEnd);
+        final spoken = _applySpeechPreprocessor(rawUnit).trim();
+        if (spoken.isNotEmpty && _hasSpeakableText(spoken, 0, spoken.length)) {
+          return _SpeechUnit(range.start, unitEnd, spoken);
+        }
+        start = unitEnd > start
+            ? unitEnd
+            : (end < paragraphEnd ? end : paragraphEnd + 1);
+        continue;
       }
       start = end < paragraphEnd ? end : paragraphEnd + 1;
     }

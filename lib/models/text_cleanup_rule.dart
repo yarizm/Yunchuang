@@ -1,7 +1,38 @@
-/// 阅读器文本净化 / 正则替换规则。
+/// 文本替换规则的作用阶段。
+enum TextCleanupScope {
+  /// 仅作用于阅读页正文显示（默认，兼容既有规则）。
+  display('display', '仅正文显示'),
+
+  /// 仅作用于听书（TTS）发音预处理，不改正文显示，不影响高亮偏移。
+  tts('tts', '仅听书纠音'),
+
+  /// 同时作用于正文显示与听书发音。
+  both('both', '正文与听书');
+
+  final String storageValue;
+  final String label;
+
+  const TextCleanupScope(this.storageValue, this.label);
+
+  bool get appliesToDisplay =>
+      this == TextCleanupScope.display || this == TextCleanupScope.both;
+
+  bool get appliesToTts =>
+      this == TextCleanupScope.tts || this == TextCleanupScope.both;
+
+  static TextCleanupScope fromStorage(String? raw) {
+    return TextCleanupScope.values.firstWhere(
+      (value) => value.storageValue == raw,
+      orElse: () => TextCleanupScope.display,
+    );
+  }
+}
+
+/// 阅读器文本净化 / 正则替换与听书纠音规则。
 ///
 /// [bookId] 为 `null` 时对所有书籍全局生效；非空时仅对指定书籍生效。
-/// 规则仅作用于阅读与朗读时的展示文本，不破坏数据库中的原始正文。
+/// [scope] 控制规则仅影响正文显示、仅影响听书发音，或两者同时生效。
+/// 规则不破坏数据库中的原始正文。
 class TextCleanupRule {
   final String id;
   final String name;
@@ -11,6 +42,7 @@ class TextCleanupRule {
   final bool caseSensitive;
   final bool enabled;
   final int? bookId;
+  final TextCleanupScope scope;
 
   const TextCleanupRule({
     required this.id,
@@ -21,9 +53,14 @@ class TextCleanupRule {
     this.caseSensitive = true,
     this.enabled = true,
     this.bookId,
+    this.scope = TextCleanupScope.display,
   });
 
   bool get isGlobal => bookId == null;
+
+  bool get appliesToDisplay => scope.appliesToDisplay;
+
+  bool get appliesToTts => scope.appliesToTts;
 
   bool appliesToBook(int targetBookId) =>
       enabled && (bookId == null || bookId == targetBookId);
@@ -38,6 +75,7 @@ class TextCleanupRule {
     bool? enabled,
     int? bookId,
     bool clearBookId = false,
+    TextCleanupScope? scope,
   }) {
     return TextCleanupRule(
       id: id ?? this.id,
@@ -48,6 +86,7 @@ class TextCleanupRule {
       caseSensitive: caseSensitive ?? this.caseSensitive,
       enabled: enabled ?? this.enabled,
       bookId: clearBookId ? null : (bookId ?? this.bookId),
+      scope: scope ?? this.scope,
     );
   }
 
@@ -60,6 +99,7 @@ class TextCleanupRule {
         'caseSensitive': caseSensitive,
         'enabled': enabled,
         if (bookId != null) 'bookId': bookId,
+        if (scope != TextCleanupScope.display) 'scope': scope.storageValue,
       };
 
   factory TextCleanupRule.fromJson(Map<String, dynamic> json) {
@@ -75,6 +115,7 @@ class TextCleanupRule {
       bookId: rawBookId is int
           ? rawBookId
           : (rawBookId is num ? rawBookId.toInt() : null),
+      scope: TextCleanupScope.fromStorage(json['scope'] as String?),
     );
   }
 
@@ -89,7 +130,8 @@ class TextCleanupRule {
           other.isRegex == isRegex &&
           other.caseSensitive == caseSensitive &&
           other.enabled == enabled &&
-          other.bookId == bookId;
+          other.bookId == bookId &&
+          other.scope == scope;
 
   @override
   int get hashCode => Object.hash(
@@ -101,5 +143,6 @@ class TextCleanupRule {
         caseSensitive,
         enabled,
         bookId,
+        scope,
       );
 }

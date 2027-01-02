@@ -263,11 +263,12 @@ void main() {
     await nested.create();
     final txt = await _writeSource(directory, 'b.txt', 'text');
     final epub = await _writeSource(nested, 'a.EPUB', 'epub');
-    await _writeSource(nested, 'ignored.md', 'markdown');
+    final md = await _writeSource(nested, 'c.md', '# markdown');
+    await _writeSource(nested, 'ignored.docx', 'unsupported');
 
     final paths = await service.findSupportedBooksInDirectory(directory.path);
 
-    expect(paths, [epub.path, txt.path]..sort());
+    expect(paths, [epub.path, txt.path, md.path]..sort());
   });
 }
 

@@ -36,6 +36,23 @@ class TextCleanupService {
       replacement: '',
       isRegex: true,
       caseSensitive: false,
+      scope: TextCleanupScope.both,
+    ),
+    TextCleanupRule(
+      id: 'preset-tts-skip-brackets',
+      name: '听书跳过【】括号注释',
+      pattern: r'【[^】]*】',
+      replacement: '',
+      isRegex: true,
+      scope: TextCleanupScope.tts,
+    ),
+    TextCleanupRule(
+      id: 'preset-tts-skip-author-notes',
+      name: '听书跳过（注：…）旁白',
+      pattern: r'[（(]\s*(?:注|译注|作者有话说)[：:][^）)]*[）)]',
+      replacement: '',
+      isRegex: true,
+      scope: TextCleanupScope.tts,
     ),
   ];
 
@@ -65,6 +82,26 @@ class TextCleanupService {
     return result;
   }
 
+  /// 仅应用作用于正文显示的规则。
+  static String applyForDisplay(String text, List<TextCleanupRule> rules) {
+    if (text.isEmpty || rules.isEmpty) return text;
+    final displayRules = [
+      for (final rule in rules)
+        if (rule.enabled && rule.appliesToDisplay) rule,
+    ];
+    return apply(text, displayRules);
+  }
+
+  /// 仅应用作用于听书发音预处理的规则。
+  static String applyForTts(String text, List<TextCleanupRule> rules) {
+    if (text.isEmpty || rules.isEmpty) return text;
+    final ttsRules = [
+      for (final rule in rules)
+        if (rule.enabled && rule.appliesToTts) rule,
+    ];
+    return apply(text, ttsRules);
+  }
+
   /// 对 EPUB HTML 内容仅在标签外的文本节点上应用净化规则，保护 `<tag ...>` 属性与结构。
   static String applyToHtml(String html, List<TextCleanupRule> rules) {
     if (html.isEmpty || rules.isEmpty) return html;
@@ -88,6 +125,19 @@ class TextCleanupService {
       buffer.write(apply(html.substring(cursor), active));
     }
     return buffer.toString();
+  }
+
+  /// 对 EPUB HTML 仅应用作用于正文显示的规则。
+  static String applyToHtmlForDisplay(
+    String html,
+    List<TextCleanupRule> rules,
+  ) {
+    if (html.isEmpty || rules.isEmpty) return html;
+    final displayRules = [
+      for (final rule in rules)
+        if (rule.enabled && rule.appliesToDisplay) rule,
+    ];
+    return applyToHtml(html, displayRules);
   }
 
   static String _applySingle(String text, TextCleanupRule rule) {

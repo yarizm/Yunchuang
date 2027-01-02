@@ -10,7 +10,7 @@ import '../../services/book_service.dart';
 import '../../theme/glass_page_route.dart';
 import '../settings/book_sources_page.dart';
 
-enum BookImportSource { files, folder, onlineSource }
+enum BookImportSource { files, folder, markdownFolder, onlineSource }
 
 /// 把书弄进书架的三条路径：文件选择器、桌面拖拽、Android 分享。
 ///
@@ -56,14 +56,21 @@ class BookImportFlow {
           ListTile(
             leading: const Icon(Icons.file_open_outlined),
             title: const Text('选择文件'),
-            subtitle: const Text('可一次选择多本 EPUB、PDF 或 TXT'),
+            subtitle: const Text('可一次选择多本 EPUB、PDF、TXT 或 Markdown（.md）'),
             onTap: () => Navigator.pop(sheetContext, BookImportSource.files),
           ),
           ListTile(
             leading: const Icon(Icons.folder_open_outlined),
             title: const Text('选择文件夹'),
-            subtitle: const Text('递归查找文件夹中的支持格式书籍'),
+            subtitle: const Text('递归查找文件夹中每个 EPUB、PDF、TXT 或 Markdown 文件'),
             onTap: () => Navigator.pop(sheetContext, BookImportSource.folder),
+          ),
+          ListTile(
+            leading: const Icon(Icons.article_outlined),
+            title: const Text('导入 Markdown 文件夹为单本书'),
+            subtitle: const Text('把文件夹内多个 .md 按自然序合为一本书，并自动识别封面与元数据'),
+            onTap: () =>
+                Navigator.pop(sheetContext, BookImportSource.markdownFolder),
           ),
           ListTile(
             leading: const Icon(Icons.cloud_download_outlined),
@@ -83,7 +90,52 @@ class BookImportFlow {
       );
       return;
     }
+    if (source == BookImportSource.markdownFolder) {
+      await _pickAndImportMarkdownFolder(context, ref);
+      return;
+    }
     await _pickAndImport(context, ref, source);
+  }
+
+  Future<void> _pickAndImportMarkdownFolder(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
+    final progress = ref.read(bookImportProgressProvider.notifier);
+    if (progress.state != null) return;
+
+    final notifier = ref.read(booksProvider.notifier);
+    final String? dirPath;
+    try {
+      dirPath = await notifier.pickMarkdownDirectory();
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('选择文件夹失败：$error')),
+      );
+      return;
+    }
+    if (dirPath == null || dirPath.trim().isEmpty || !context.mounted) return;
+
+    progress.state = BookImportProgress(
+      completed: 0,
+      total: 1,
+      currentName: p.basename(dirPath),
+    );
+    Book? imported;
+    try {
+      imported = await notifier.importMarkdownDirectory(dirPath);
+    } catch (error) {
+      if (!context.mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('导入 Markdown 文件夹失败：$error')),
+      );
+      return;
+    } finally {
+      progress.state = null;
+    }
+    if (!context.mounted) return;
+    onSingleImported(context, ref, imported);
   }
 
   Future<void> _pickAndImport(
@@ -107,7 +159,7 @@ class BookImportFlow {
     if (paths.isEmpty || !context.mounted) {
       if (context.mounted && source == BookImportSource.folder) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('所选文件夹中没有 EPUB、PDF 或 TXT 书籍')),
+          const SnackBar(content: Text('所选文件夹中没有 EPUB、PDF、TXT 或 Markdown 书籍')),
         );
       }
       return;
@@ -135,7 +187,7 @@ class BookImportFlow {
     if (!context.mounted) return;
     if (paths.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('拖入的内容里没有 EPUB、PDF 或 TXT 书籍')),
+        const SnackBar(content: Text('拖入的内容里没有 EPUB、PDF、TXT 或 Markdown 书籍')),
       );
       return;
     }

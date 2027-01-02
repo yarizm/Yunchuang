@@ -6,16 +6,16 @@ import '../../providers/text_cleanup_provider.dart';
 import '../../services/text_cleanup_service.dart';
 import '../../widgets/glass_container.dart';
 
-/// 阅读页内的文本净化与正则替换规则管理面板（支持全局与本书专属规则、常用模板与实时预览）。
+/// 文本净化与听书纠音规则管理面板（支持全局与单书规则、正文/听书作用域、常用模板与实时预览）。
 class TextCleanupSheet extends ConsumerWidget {
-  final int bookId;
-  final String bookTitle;
+  final int? bookId;
+  final String? bookTitle;
   final String sampleText;
 
   const TextCleanupSheet({
     super.key,
-    required this.bookId,
-    required this.bookTitle,
+    this.bookId,
+    this.bookTitle,
     this.sampleText = '',
   });
 
@@ -23,10 +23,12 @@ class TextCleanupSheet extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final allRules = ref.watch(textCleanupRulesProvider);
-    final bookRules = [
-      for (final rule in allRules)
-        if (rule.bookId == bookId) rule,
-    ];
+    final bookRules = bookId == null
+        ? const <TextCleanupRule>[]
+        : [
+            for (final rule in allRules)
+              if (rule.bookId == bookId) rule,
+          ];
     final globalRules = [
       for (final rule in allRules)
         if (rule.bookId == null) rule,
@@ -46,72 +48,74 @@ class TextCleanupSheet extends ConsumerWidget {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
-                child: Row(
-                  children: [
-                    Icon(
-                      Icons.cleaning_services_outlined,
-                      size: 20,
-                      color: theme.colorScheme.primary,
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            '文本净化与替换规则',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                          Text(
-                            '仅作用于阅读与听书展示，不修改原始书籍文件',
-                            style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant,
-                            ),
-                          ),
-                        ],
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 14, 12, 8),
+                  child: Row(
+                    children: [
+                      Icon(
+                        Icons.cleaning_services_outlined,
+                        size: 20,
+                        color: theme.colorScheme.primary,
                       ),
-                    ),
-                    FilledButton.tonalIcon(
-                      key: const Key('add-cleanup-rule-button'),
-                      onPressed: () => _openRuleEditor(context, ref),
-                      icon: const Icon(Icons.add_rounded, size: 18),
-                      label: const Text('新增'),
-                    ),
-                  ],
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              '文本净化与听书纠音',
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                            Text(
+                              '可分别作用于正文显示或听书发音，不修改原始书籍文件',
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: theme.colorScheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      FilledButton.tonalIcon(
+                        key: const Key('add-cleanup-rule-button'),
+                        onPressed: () => _openRuleEditor(context, ref),
+                        icon: const Icon(Icons.add_rounded, size: 18),
+                        label: const Text('新增'),
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-              const Divider(height: 1),
-              Flexible(
-                child: ListView(
-                  shrinkWrap: true,
-                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-                  children: [
-                    _buildPresetsSection(context, ref),
-                    const SizedBox(height: 14),
-                    _buildRuleSection(
-                      context,
-                      ref,
-                      title: '本书专属（$bookTitle）',
-                      emptyHint: '暂未给本书设置专属替换规则',
-                      rules: bookRules,
-                    ),
-                    const SizedBox(height: 14),
-                    _buildRuleSection(
-                      context,
-                      ref,
-                      title: '全局规则（所有书籍生效）',
-                      emptyHint: '暂未设置全局替换规则',
-                      rules: globalRules,
-                    ),
-                  ],
+                const Divider(height: 1),
+                Flexible(
+                  child: ListView(
+                    shrinkWrap: true,
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                    children: [
+                      _buildPresetsSection(context, ref),
+                      if (bookId != null) ...[
+                        const SizedBox(height: 14),
+                        _buildRuleSection(
+                          context,
+                          ref,
+                          title: '本书专属（${bookTitle ?? '当前书籍'}）',
+                          emptyHint: '暂未给本书设置专属净化或听书纠音规则',
+                          rules: bookRules,
+                        ),
+                      ],
+                      const SizedBox(height: 14),
+                      _buildRuleSection(
+                        context,
+                        ref,
+                        title: '全局规则（所有书籍生效）',
+                        emptyHint: '暂未设置全局替换或听书纠音规则',
+                        rules: globalRules,
+                      ),
+                    ],
+                  ),
                 ),
-              ),
-            ],
-          ),
+              ],
+            ),
           ),
         ),
       ),
@@ -137,7 +141,12 @@ class TextCleanupSheet extends ConsumerWidget {
           children: [
             for (final preset in TextCleanupService.presetTemplates)
               ActionChip(
-                avatar: const Icon(Icons.auto_fix_high_rounded, size: 16),
+                avatar: Icon(
+                  preset.scope == TextCleanupScope.tts
+                      ? Icons.record_voice_over_outlined
+                      : Icons.auto_fix_high_rounded,
+                  size: 16,
+                ),
                 label: Text(preset.name),
                 onPressed: () {
                   final added = ref
@@ -212,8 +221,10 @@ class TextCleanupSheet extends ConsumerWidget {
                         ),
                       ),
                     ),
+                    const SizedBox(width: 6),
+                    _ScopeBadge(scope: rule.scope),
                     if (rule.isRegex) ...[
-                      const SizedBox(width: 6),
+                      const SizedBox(width: 4),
                       Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 6,
@@ -294,6 +305,7 @@ class TextCleanupSheet extends ConsumerWidget {
         isRegex: draft.isRegex,
         caseSensitive: draft.caseSensitive,
         bookId: draft.bookId,
+        scope: draft.scope,
       );
     } else {
       notifier.updateRule(draft);
@@ -301,8 +313,47 @@ class TextCleanupSheet extends ConsumerWidget {
   }
 }
 
+class _ScopeBadge extends StatelessWidget {
+  final TextCleanupScope scope;
+
+  const _ScopeBadge({required this.scope});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final (label, bg, fg) = switch (scope) {
+      TextCleanupScope.display => (
+          '正文',
+          theme.colorScheme.surfaceContainerHighest,
+          theme.colorScheme.onSurfaceVariant,
+        ),
+      TextCleanupScope.tts => (
+          '听书纠音',
+          theme.colorScheme.tertiaryContainer,
+          theme.colorScheme.onTertiaryContainer,
+        ),
+      TextCleanupScope.both => (
+          '正文+听书',
+          theme.colorScheme.secondaryContainer,
+          theme.colorScheme.onSecondaryContainer,
+        ),
+    };
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+      decoration: BoxDecoration(
+        color: bg,
+        borderRadius: BorderRadius.circular(6),
+      ),
+      child: Text(
+        label,
+        style: theme.textTheme.labelSmall?.copyWith(color: fg),
+      ),
+    );
+  }
+}
+
 class _TextCleanupRuleDialog extends StatefulWidget {
-  final int bookId;
+  final int? bookId;
   final TextCleanupRule? existing;
   final String sampleText;
 
@@ -323,6 +374,7 @@ class _TextCleanupRuleDialogState extends State<_TextCleanupRuleDialog> {
   late bool _isRegex;
   late bool _caseSensitive;
   late bool _scopeToCurrentBook;
+  late TextCleanupScope _scope;
   String? _errorText;
 
   @override
@@ -335,7 +387,9 @@ class _TextCleanupRuleDialogState extends State<_TextCleanupRuleDialog> {
         TextEditingController(text: existing?.replacement ?? '');
     _isRegex = existing?.isRegex ?? false;
     _caseSensitive = existing?.caseSensitive ?? true;
-    _scopeToCurrentBook = existing != null ? existing.bookId != null : true;
+    _scopeToCurrentBook = widget.bookId != null &&
+        (existing != null ? existing.bookId != null : true);
+    _scope = existing?.scope ?? TextCleanupScope.display;
   }
 
   @override
@@ -358,6 +412,7 @@ class _TextCleanupRuleDialogState extends State<_TextCleanupRuleDialog> {
       replacement: _replacementController.text,
       isRegex: _isRegex,
       caseSensitive: _caseSensitive,
+      scope: _scope,
     );
     final validationError = _patternController.text.isEmpty
         ? null
@@ -368,21 +423,44 @@ class _TextCleanupRuleDialogState extends State<_TextCleanupRuleDialog> {
     final previewResult = (excerpt.isNotEmpty && validationError == null)
         ? TextCleanupService.apply(excerpt, [previewRule])
         : null;
+    final isTtsOnly = _scope == TextCleanupScope.tts;
 
     return AlertDialog(
-      title: Text(widget.existing == null ? '新增净化规则' : '编辑净化规则'),
+      title: Text(widget.existing == null ? '新增净化 / 纠音规则' : '编辑净化 / 纠音规则'),
       content: SizedBox(
-        width: 420,
+        width: 440,
         child: SingleChildScrollView(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
+              Text(
+                '生效阶段',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                      color: Theme.of(context).colorScheme.onSurfaceVariant,
+                    ),
+              ),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 6,
+                children: [
+                  for (final option in TextCleanupScope.values)
+                    ChoiceChip(
+                      label: Text(option.label),
+                      selected: _scope == option,
+                      onSelected: (_) => setState(() => _scope = option),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 12),
               TextField(
                 controller: _nameController,
-                decoration: const InputDecoration(
+                decoration: InputDecoration(
                   labelText: '规则名称（可选）',
-                  hintText: '例如：去除网站水印 / 统一角色译名',
+                  hintText: isTtsOnly
+                      ? '例如：修正多音字读音 / 跳过注释'
+                      : '例如：去除网站水印 / 统一角色译名',
                 ),
               ),
               const SizedBox(height: 10),
@@ -390,7 +468,9 @@ class _TextCleanupRuleDialogState extends State<_TextCleanupRuleDialog> {
                 controller: _patternController,
                 decoration: InputDecoration(
                   labelText: _isRegex ? '匹配正则' : '查找文本',
-                  hintText: _isRegex ? r'例如：\n{3,}' : '例如：某网站首发',
+                  hintText: _isRegex
+                      ? (isTtsOnly ? r'例如：【[^】]*】' : r'例如：\n{3,}')
+                      : (isTtsOnly ? '例如：长孙 / 行长' : '例如：某网站首发'),
                   errorText: _errorText ?? validationError,
                 ),
                 onChanged: (_) => setState(() => _errorText = null),
@@ -398,9 +478,13 @@ class _TextCleanupRuleDialogState extends State<_TextCleanupRuleDialog> {
               const SizedBox(height: 10),
               TextField(
                 controller: _replacementController,
-                decoration: const InputDecoration(
-                  labelText: '替换为（留空表示删除）',
-                  hintText: r'正则支持 $1 捕获组与 \n',
+                decoration: InputDecoration(
+                  labelText: isTtsOnly
+                      ? '朗读替换为（留空表示听书时跳过）'
+                      : '替换为（留空表示删除）',
+                  hintText: isTtsOnly
+                      ? '例如：掌孙 / 航长（正文显示不变）'
+                      : r'正则支持 $1 捕获组与 \n',
                 ),
                 onChanged: (_) => setState(() {}),
               ),
@@ -419,24 +503,26 @@ class _TextCleanupRuleDialogState extends State<_TextCleanupRuleDialog> {
                     selected: _caseSensitive,
                     onSelected: (v) => setState(() => _caseSensitive = v),
                   ),
-                  ChoiceChip(
-                    label: const Text('仅本书生效'),
-                    selected: _scopeToCurrentBook,
-                    onSelected: (_) =>
-                        setState(() => _scopeToCurrentBook = true),
-                  ),
-                  ChoiceChip(
-                    label: const Text('全部书籍生效'),
-                    selected: !_scopeToCurrentBook,
-                    onSelected: (_) =>
-                        setState(() => _scopeToCurrentBook = false),
-                  ),
+                  if (widget.bookId != null) ...[
+                    ChoiceChip(
+                      label: const Text('仅本书生效'),
+                      selected: _scopeToCurrentBook,
+                      onSelected: (_) =>
+                          setState(() => _scopeToCurrentBook = true),
+                    ),
+                    ChoiceChip(
+                      label: const Text('全部书籍生效'),
+                      selected: !_scopeToCurrentBook,
+                      onSelected: (_) =>
+                          setState(() => _scopeToCurrentBook = false),
+                    ),
+                  ],
                 ],
               ),
               if (previewResult != null && previewResult != excerpt) ...[
                 const SizedBox(height: 12),
                 Text(
-                  '当前章片段替换预览',
+                  isTtsOnly ? '听书送入语音引擎预览' : '当前章片段替换预览',
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: Theme.of(context).colorScheme.primary,
                         fontWeight: FontWeight.w600,
@@ -491,6 +577,7 @@ class _TextCleanupRuleDialogState extends State<_TextCleanupRuleDialog> {
                     isRegex: _isRegex,
                     caseSensitive: _caseSensitive,
                     bookId: targetBookId,
+                    scope: _scope,
                   )
                 : existing.copyWith(
                     name: trimmedName.isEmpty
@@ -502,6 +589,7 @@ class _TextCleanupRuleDialogState extends State<_TextCleanupRuleDialog> {
                     caseSensitive: _caseSensitive,
                     bookId: targetBookId,
                     clearBookId: targetBookId == null,
+                    scope: _scope,
                   );
             Navigator.of(context).pop(result);
           },

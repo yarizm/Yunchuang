@@ -107,5 +107,58 @@ void main() {
       final forBook2 = container.read(effectiveTextCleanupRulesProvider(2));
       expect(TextCleanupService.apply('foo', forBook2), 'qux');
     });
+
+    test('正文净化与听书纠音作用域互不串扰，both 同时生效并兼容旧 JSON', () async {
+      SharedPreferences.setMockInitialValues({});
+      final prefs = await SharedPreferences.getInstance();
+      final container = ProviderContainer(
+        overrides: [sharedPreferencesProvider.overrideWithValue(prefs)],
+      );
+      addTearDown(container.dispose);
+
+      final notifier = container.read(textCleanupRulesProvider.notifier);
+      notifier.addRule(
+        name: '仅正文去广告',
+        pattern: 'AD',
+        replacement: '',
+        scope: TextCleanupScope.display,
+      );
+      notifier.addRule(
+        name: '多音字纠音',
+        pattern: '长孙',
+        replacement: '掌孙',
+        scope: TextCleanupScope.tts,
+      );
+      notifier.addRule(
+        name: '全阶段去水印',
+        pattern: '[水印]',
+        replacement: '',
+        scope: TextCleanupScope.both,
+      );
+
+      final displayRules = container.read(effectiveTextCleanupRulesProvider(1));
+      final ttsRules =
+          container.read(effectiveTtsPronunciationRulesProvider(1));
+      final allRules = container.read(effectiveAllCleanupRulesProvider(1));
+
+      expect(displayRules.map((r) => r.name), ['仅正文去广告', '全阶段去水印']);
+      expect(ttsRules.map((r) => r.name), ['多音字纠音', '全阶段去水印']);
+      expect(allRules.length, 3);
+
+      const sample = 'AD[水印]长孙无忌来了';
+      expect(TextCleanupService.applyForDisplay(sample, allRules), '长孙无忌来了');
+      expect(TextCleanupService.applyForTts(sample, allRules), 'AD掌孙无忌来了');
+
+      // 缺少 scope 字段的历史规则应默认按仅正文显示解析
+      final legacy = TextCleanupRule.fromJson({
+        'id': 'old',
+        'name': 'legacy',
+        'pattern': 'a',
+        'replacement': 'b',
+      });
+      expect(legacy.scope, TextCleanupScope.display);
+      expect(legacy.appliesToDisplay, isTrue);
+      expect(legacy.appliesToTts, isFalse);
+    });
   });
 }

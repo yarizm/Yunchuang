@@ -49,6 +49,7 @@
                 <data android:mimeType="application/epub+zip"/>
                 <data android:mimeType="application/pdf"/>
                 <data android:mimeType="text/plain"/>
+                <data android:mimeType="text/markdown"/>
                 <data android:mimeType="application/octet-stream"/>
             </intent-filter>
             <!-- 别的应用「分享」过来。这里只收 epub 与 pdf：text/plain 和

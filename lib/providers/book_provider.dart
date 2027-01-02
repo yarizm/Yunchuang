@@ -151,6 +151,25 @@ class BooksNotifier extends AsyncNotifier<List<Book>> {
     return ref.read(bookServiceProvider).findSupportedBooksInDirectory(path);
   }
 
+  Future<String?> pickMarkdownDirectory() {
+    return FilePicker.platform.getDirectoryPath(
+      dialogTitle: '选择 Markdown 章节文件夹（合并为单本书）',
+    );
+  }
+
+  Future<Book> importMarkdownDirectory(String directoryPath) async {
+    state = const AsyncValue.loading();
+    try {
+      final service = ref.read(bookServiceProvider);
+      final imported = await service.importMarkdownDirectory(directoryPath);
+      state = AsyncValue.data(await service.getAllBooks());
+      return imported;
+    } catch (error, stackTrace) {
+      state = AsyncValue.error(error, stackTrace);
+      rethrow;
+    }
+  }
+
   Future<BookImportAnalysis> analyzeBookImport(String filePath) {
     return ref.read(bookServiceProvider).analyzeImport(filePath);
   }

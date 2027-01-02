@@ -18,7 +18,7 @@ import java.io.File
  */
 object SharedFileReceiver {
     private const val CACHE_DIR = "shared_imports"
-    private val supportedExtensions = setOf("epub", "pdf", "txt")
+    private val supportedExtensions = setOf("epub", "pdf", "txt", "md", "markdown")
 
     private val pending = mutableListOf<String>()
 

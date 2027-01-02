@@ -405,4 +405,38 @@ void main() {
     verify(() => flutterTts.pause()).called(1);
     expect(service.status, TTSStatus.paused);
   });
+
+  test('applies speech preprocessor without shifting highlight offsets and skips emptied units', () async {
+    final spoken = <String>[];
+    when(() => flutterTts.speak(any())).thenAnswer((invocation) async {
+      spoken.add(invocation.positionalArguments.first as String);
+      return 1;
+    });
+
+    final service = TTSService(flutterTts: flutterTts);
+    addTearDown(service.dispose);
+    service.setSpeechPreprocessor(
+      (text) => text
+          .replaceAll(RegExp(r'【[^】]*】'), '')
+          .replaceAll('长孙', '掌孙'),
+    );
+
+    final highlights = <TtsHighlight?>[];
+    service.onHighlightChanged = highlights.add;
+
+    // 第一段只有括号注释（预处理后为空，应跳过）；第二段长度 > 30 避免被短段合并。
+    const content =
+        '【作者有话说：本段仅用于测试跳过】\n长孙无忌站在朱雀大街尽头望着晨雾缓缓散去，心中暗自盘算今日朝堂上的每一句奏对。';
+    final started = await service.play(content);
+
+    expect(started, isTrue);
+    expect(spoken, [
+      '掌孙无忌站在朱雀大街尽头望着晨雾缓缓散去，心中暗自盘算今日朝堂上的每一句奏对。',
+    ]);
+    final expectedStart = content.indexOf('长孙无忌');
+    expect(
+      highlights.whereType<TtsHighlight>().last,
+      TtsHighlight(expectedStart, content.length),
+    );
+  });
 }

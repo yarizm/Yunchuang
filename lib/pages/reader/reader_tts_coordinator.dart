@@ -94,6 +94,7 @@ class ReaderTtsCoordinator {
     mediaSession?.detach(ttsService);
     ttsService.onHighlightChanged = null;
     ttsService.onContentCompleted = null;
+    ttsService.setSpeechPreprocessor(null);
     unawaited(ttsService.stop());
   }
 

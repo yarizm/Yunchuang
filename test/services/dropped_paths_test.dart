@@ -37,6 +37,7 @@ void main() {
     final epub = touch('a.epub');
     final pdf = touch('b.pdf');
     final txt = touch('c.txt');
+    final md = touch('f.md');
     final mobi = touch('d.mobi');
     final image = touch('e.png');
 
@@ -44,11 +45,12 @@ void main() {
       epub.path,
       pdf.path,
       txt.path,
+      md.path,
       mobi.path,
       image.path,
     ]);
 
-    expect(resolved, containsAll([epub.path, pdf.path, txt.path]));
+    expect(resolved, containsAll([epub.path, pdf.path, txt.path, md.path]));
     expect(resolved, isNot(contains(mobi.path)));
     expect(resolved, isNot(contains(image.path)));
   });
@@ -64,13 +66,15 @@ void main() {
       ..createSync(recursive: true);
     final inner = File(p.join(nested.path, 'deep.txt'))
       ..writeAsStringSync('x');
-    File(p.join(temp.path, 'books', 'note.md')).writeAsStringSync('x');
+    final md = File(p.join(temp.path, 'books', 'note.md'))
+      ..writeAsStringSync('# x');
+    File(p.join(temp.path, 'books', 'ignored.docx')).writeAsStringSync('x');
 
     final resolved = await service.resolveDroppedPaths(
       [p.join(temp.path, 'books')],
     );
 
-    expect(resolved, [inner.path]);
+    expect(resolved, [md.path, inner.path]..sort());
   });
 
   // 拖到一半源文件被删、或拖的是快捷方式指向不存在的目标。
